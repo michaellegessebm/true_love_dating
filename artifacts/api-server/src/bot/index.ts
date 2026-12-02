@@ -19,6 +19,7 @@ import {
   mainKeyboard,
   relayIncomingMessage,
   resolvePayment,
+  showLanguagePicker,
   sendVipInvoice,
   showHome,
   showLikedBy,
@@ -26,6 +27,7 @@ import {
   showNextCandidate,
 } from "./flows";
 import { activeRelay, getUser, isUserBanned } from "./store";
+import { getMenuAction, t } from "./i18n";
 
 const token = process.env.BOT_TOKEN;
 if (!token) {
@@ -40,8 +42,10 @@ bot.use(async (ctx, next) => {
     return;
   }
   if (await isUserBanned(ctx.from.id)) {
-    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "This account is restricted.", show_alert: true });
-    else if (ctx.message) await ctx.reply("This account is restricted.");
+    const user = await getUser(ctx.from.id);
+    const message = t(user?.language ?? "en", "account.restricted");
+    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: message, show_alert: true });
+    else if (ctx.message) await ctx.reply(message);
     return;
   }
   await next();
@@ -52,19 +56,23 @@ bot.command("profile", beginProfile);
 bot.command("browse", showNextCandidate);
 bot.command("matches", showMatches);
 bot.command("vip", sendVipInvoice);
+bot.command("language", showLanguagePicker);
 bot.command("paysupport", async (ctx) => {
-  await ctx.reply("For Telegram Stars payment support, include your Telegram charge ID and contact the bot administrator.");
+  const user = ctx.from ? await getUser(ctx.from.id) : null;
+  await ctx.reply(t(user?.language ?? "en", "support.payment"));
 });
 bot.command("cancel", cancelFlow);
 bot.command("endchat", async (ctx) => {
   const ended = await cancelRelay(ctx);
-  if (!ended) await ctx.reply("You don’t have an active anonymous chat.");
+  if (!ended) {
+    const user = ctx.from ? await getUser(ctx.from.id) : null;
+    await ctx.reply(t(user?.language ?? "en", "match.noActive"));
+  }
 });
 bot.command("help", async (ctx) => {
-  await ctx.reply(
-    "Commands:\n/start — create or open your profile\n/profile — edit your profile\n/browse — find matches\n/matches — view matches and chat options\n/vip — unlock VIP\n/endchat — stop an anonymous relay\n/cancel — cancel profile editing",
-    { reply_markup: mainKeyboard() },
-  );
+  const user = ctx.from ? await getUser(ctx.from.id) : null;
+  const language = user?.language ?? "en";
+  await ctx.reply(t(language, "help.commands"), { reply_markup: mainKeyboard(language) });
 });
 bot.command("admin", adminDashboard);
 bot.command("adminreports", adminReports);
@@ -78,7 +86,8 @@ bot.on("pre_checkout_query", async (ctx) => {
     query.currency === "XTR" &&
     query.total_amount === expected &&
     query.invoice_payload === `vip:30:${query.from.id}`;
-  await ctx.answerPreCheckoutQuery(valid, valid ? undefined : "This VIP invoice is invalid or expired.");
+  const user = await getUser(query.from.id);
+  await ctx.answerPreCheckoutQuery(valid, valid ? undefined : t(user?.language ?? "en", "support.checkoutInvalid"));
 });
 
 bot.on("message:successful_payment", resolvePayment);
@@ -98,11 +107,13 @@ bot.on("message", async (ctx) => {
   if (user?.flow_state && await handleMessageFlow(ctx)) return;
 
   const text = "text" in ctx.message ? ctx.message.text : "";
-  if (text === "🔥 Find Matches") return showNextCandidate(ctx);
-  if (text === "👤 My Profile") return beginProfile(ctx);
-  if (text === "💞 My Matches") return showMatches(ctx);
-  if (text === "👀 Who liked me") return showLikedBy(ctx);
-  if (text === "⭐ VIP") return sendVipInvoice(ctx);
+  const action = getMenuAction(text);
+  if (action === "find") return showNextCandidate(ctx);
+  if (action === "profile") return beginProfile(ctx);
+  if (action === "matches") return showMatches(ctx);
+  if (action === "likes") return showLikedBy(ctx);
+  if (action === "vip") return sendVipInvoice(ctx);
+  if (action === "language") return showLanguagePicker(ctx);
 
   const relay = await activeRelay(ctx.from.id);
   if (relay) {
@@ -114,7 +125,7 @@ bot.on("message", async (ctx) => {
     if (!profile?.is_complete) {
       await confirmAdultStart(ctx);
     } else {
-      await showHome(ctx, "Use the buttons below or a command.");
+      await showHome(ctx, "home.buttonHelp");
     }
   }
 });
@@ -131,6 +142,7 @@ export async function registerCommands() {
     { command: "browse", description: "Find profiles" },
     { command: "matches", description: "View your matches" },
     { command: "vip", description: "See VIP options" },
+    { command: "language", description: "Change bot language" },
     { command: "paysupport", description: "Get payment support" },
     { command: "endchat", description: "End your anonymous chat" },
     { command: "cancel", description: "Cancel profile editing" },

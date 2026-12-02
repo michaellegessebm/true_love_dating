@@ -1,4 +1,5 @@
 import { pool } from "@workspace/db";
+import type { Language } from "./i18n";
 
 export type Gender = "woman" | "man" | "nonbinary";
 export type FlowState = {
@@ -11,6 +12,7 @@ export type FlowState = {
 export interface DatingUser {
   telegram_id: string;
   username: string | null;
+  language: Language;
   adult_confirmed: boolean;
   display_name: string | null;
   age: number | null;
@@ -34,13 +36,20 @@ export interface DatingUser {
   flow_state: FlowState | null;
 }
 
-export async function ensureUser(id: number, username?: string) {
+export async function ensureUser(id: number, username?: string, language: Language = "en") {
   await pool.query(
-    `INSERT INTO dating_users (telegram_id, username)
-     VALUES ($1, $2)
+    `INSERT INTO dating_users (telegram_id, username, language)
+     VALUES ($1, $2, $3)
      ON CONFLICT (telegram_id) DO UPDATE
        SET username = EXCLUDED.username, updated_at = NOW()`,
-    [id, username ?? null],
+    [id, username ?? null, language],
+  );
+}
+
+export async function setUserLanguage(id: number | string, language: Language) {
+  await pool.query(
+    "UPDATE dating_users SET language = $2, updated_at = NOW() WHERE telegram_id = $1",
+    [id, language],
   );
 }
 

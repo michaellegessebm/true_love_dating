@@ -18,6 +18,7 @@ $$;
 CREATE TABLE IF NOT EXISTS dating_users (
   telegram_id BIGINT PRIMARY KEY,
   username TEXT,
+  language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'am')),
   adult_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
   display_name TEXT,
   age INTEGER CHECK (age IS NULL OR age >= 18),
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS dating_users (
 );
 
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS phone_number TEXT;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en';
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS share_phone BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS preferred_min_age INTEGER NOT NULL DEFAULT 18;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS preferred_max_age INTEGER NOT NULL DEFAULT 120;
@@ -67,6 +69,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dating_users_preferred_age_range_check') THEN
     ALTER TABLE dating_users ADD CONSTRAINT dating_users_preferred_age_range_check
       CHECK (preferred_min_age BETWEEN 18 AND 120 AND preferred_max_age BETWEEN 18 AND 120 AND preferred_min_age <= preferred_max_age);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dating_users_language_check') THEN
+    ALTER TABLE dating_users ADD CONSTRAINT dating_users_language_check
+      CHECK (language IN ('en', 'am'));
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dating_users_distance_check') THEN
     ALTER TABLE dating_users ADD CONSTRAINT dating_users_distance_check

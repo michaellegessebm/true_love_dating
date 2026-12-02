@@ -57,6 +57,8 @@ You can run this from a trusted local environment or a one-off Render shell. Kee
 
 The bot asks users to confirm they are 18+, then collects name, age, gender, dating preference, city or Telegram location, bio, and 1–3 photos. Women default to seeing men and men default to seeing women; each user can change that preference. Discovery filters by an editable age range and a location radius (50 km by default, or same city when precise location is unavailable).
 
+The bot supports English and Amharic. New users see the welcome image and choose a language before age confirmation. Telegram’s language is used as the initial choice when it is Amharic; users can change languages any time from the menu or with `/language`. The supplied welcome image is packaged at `artifacts/api-server/assets/welcome.png`.
+
 Phone sharing is off by default. A user must share their own Telegram contact in Profile settings, then explicitly tap **Share my phone** for each match. The number is removed from storage when the user turns sharing off.
 
 ## Bot commands and features
@@ -65,6 +67,7 @@ Phone sharing is off by default. A user must share their own Telegram contact in
 - `/profile` — edit profile fields, pause discovery, and choose whether to share a Telegram username
 - `/browse` — discover profiles and like, pass, super-like, view photos, or report
 - `/matches` — view mutual matches, open an anonymous relay, or reveal an opted-in username
+- `/language` — change between English and Amharic
 - `/vip` — native Telegram Stars invoice for 30 days of VIP
 - `/paysupport` — payment support instructions
 - `/endchat` — end an active relay
