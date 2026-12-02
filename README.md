@@ -1,0 +1,75 @@
+# Telegram Dating Bot
+
+A Telegram-only dating bot. All onboarding, profiles, discovery, moderation, anonymous relay chats, and VIP purchases happen in Telegram messages and keyboards. There is no website, Mini App, or WebApp frontend.
+
+## Requirements
+
+- Node.js 20.6 or newer
+- pnpm
+- PostgreSQL (Neon, Supabase, or another hosted PostgreSQL provider)
+- A Telegram bot token from [@BotFather](https://t.me/BotFather)
+
+## Run locally
+
+1. Copy `.env.example` to `.env` and fill in `BOT_TOKEN` and `DATABASE_URL`.
+2. Install dependencies: `pnpm install`.
+3. Create the tables: `pnpm --filter @workspace/api-server run db:migrate`.
+4. Start the service: `pnpm --filter @workspace/api-server run dev`.
+
+Without `WEBHOOK_URL`, the bot uses long polling for local development. The server listens on `PORT` (default `3000`); `GET /health` returns `200 OK` without querying PostgreSQL.
+
+## Deploy to Render
+
+Create a **Web Service** from this repository.
+
+- **Build command:** `pnpm install --frozen-lockfile && pnpm --filter @workspace/api-server run build`
+- **Start command:** `node --enable-source-maps artifacts/api-server/dist/index.mjs`
+- **Health check path:** `/health`
+
+Add these environment variables in Render:
+
+| Variable | Required | Value |
+| --- | --- | --- |
+| `BOT_TOKEN` | Yes | Token from @BotFather |
+| `DATABASE_URL` | Yes | PostgreSQL connection string |
+| `WEBHOOK_URL` | Yes | `https://<your-render-service>.onrender.com/telegram/webhook` |
+| `WEBHOOK_SECRET` | Yes | Random 32–256 character value using letters, numbers, `_` or `-` |
+| `ADMIN_CHAT_ID` | Recommended | Telegram user or group ID for report alerts |
+| `VIP_PRICE_STARS` | No | Telegram Stars for 30 days of VIP; defaults to `200` |
+| `PORT` | No | Render supplies this automatically |
+
+Before the first deploy, run the initial schema migration once from the project root with the production `DATABASE_URL` available:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @workspace/api-server run db:migrate
+```
+
+You can run this from a trusted local environment or a one-off Render shell. Keep `DATABASE_URL` private. The migration is safe to rerun for initial setup, but future schema changes should be added as explicit migrations. The bot does not download or host profile photos; it stores Telegram `file_id` values in PostgreSQL.
+
+## BotFather setup
+
+1. In Telegram, open @BotFather and run `/newbot`.
+2. Choose a display name and unique username, then save the token as `BOT_TOKEN`.
+3. Optionally set a description and profile photo with BotFather.
+4. Deploy the Render service with `WEBHOOK_URL` and `WEBHOOK_SECRET`. The bot registers its webhook and commands at startup.
+5. Open your bot and send `/start`.
+
+The bot asks users to confirm they are 18+, then collects name, age, gender, dating preference, city or Telegram location, bio, and 1–3 photos. Usernames are not shared unless the profile owner opts in or uses the reveal action.
+
+## Bot commands and features
+
+- `/start` — age confirmation and profile onboarding
+- `/profile` — edit profile fields, pause discovery, and choose whether to share a Telegram username
+- `/browse` — discover profiles and like, pass, super-like, view photos, or report
+- `/matches` — view mutual matches, open an anonymous relay, or reveal an opted-in username
+- `/vip` — native Telegram Stars invoice for 30 days of VIP
+- `/paysupport` — payment support instructions
+- `/endchat` — end an active relay
+- `/cancel` — cancel the current profile edit/onboarding step
+
+Reports hide the profile from the reporter immediately and are saved in PostgreSQL. If `ADMIN_CHAT_ID` is set, the bot sends it a moderation alert. Free users have 30 likes per rolling 24 hours; VIP users have unlimited likes and can see incoming likes. Anonymous relay messages are rate-limited to 60 per hour per user.
+
+## Database
+
+`schema.sql` is the source-of-truth schema. The initial migration creates the tables with `CREATE ... IF NOT EXISTS`; that does not alter existing tables, so future schema changes need explicit migrations. Profiles, preferences, photo file IDs, likes, matches, reports, relay sessions, rate-limit events, and VIP payments are stored in PostgreSQL.

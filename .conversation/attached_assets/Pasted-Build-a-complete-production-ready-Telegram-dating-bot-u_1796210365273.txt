@@ -1,0 +1,30 @@
+Build a complete, production-ready Telegram dating bot using ONLY native Telegram chat UI (no Telegram Mini App / WebApp frontend). Use photos, captions, inline keyboards, reply keyboards, and state-machine conversation flows.
+
+Target Deployment & Database:
+- Designed to run on Render as a Web Service using Telegram Webhooks (listening on process.env.PORT or os.environ.get("PORT")).
+- Expose a fast HTTP `GET /health` endpoint returning `200 OK` with zero DB queries so external uptime monitors can ping it.
+- Use PostgreSQL (Neon or Supabase via `DATABASE_URL`) for all user profiles, likes, matches, reports, and conversation states. Do not use local SQLite or JSON files.
+- Store Telegram photo `file_id` strings instead of downloading or hosting image files.
+
+Tech Stack:
+- Choose Node.js/TypeScript with `grammY` (including `@grammyjs/conversations` or clean DB-backed state machine) OR Python 3.11+ with `aiogram` v3 (FSM + SQLAlchemy/asyncpg).
+
+Core Pure-Chat Features:
+1. Onboarding & Profile Editing (`/start`, `/profile`):
+   - Step-by-step chat flow using reply/inline buttons: 18+ age confirmation, display name, age (18+), gender, interested-in preference, city or one-tap Telegram Location button (`request_location`), short bio (max 300 chars), and 1–3 photos.
+   - `/profile` menu with inline buttons to edit individual fields or pause/unpause discovery.
+2. Card-Based Discovery (`/browse` or main menu button "🔥 Find Matches"):
+   - Sends a candidate's primary photo (`sendPhoto`) with formatted caption (Name, Age, City/Distance, Bio) and an inline keyboard:
+     - Row 1: `❤️ Like` | `👎 Pass` | `💌 Super Like`
+     - Row 2: `📸 Photos (1/3)` (sends media group or cycles photo) | `⚠️ Report`
+   - Never show already-seen, blocked, paused, or self profiles.
+3. Mutual Matches & Anonymous Relay Chat (`/matches`):
+   - On mutual like, notify both users with inline buttons: `🔗 View Telegram Profile` (if user opted to share handle) or `💬 Anonymous Chat` (starts a bot-relayed chat session where text/stickers/photos are forwarded between the two users until either taps `🛑 End Relay` or `🤝 Reveal Username`).
+4. Safety & Moderation:
+   - `⚠️ Report` button lets users select a reason (`Spam`, `Fake Profile`, `Inappropriate Content`, `Underage`), hides the profile immediately, saves to a `reports` table, and alerts `ADMIN_CHAT_ID`.
+   - Basic rate limiting on likes and messages.
+5. Telegram Stars (`XTR`) VIP Hook (`/vip`, `/paysupport`):
+   - Native chat invoice (`sendInvoice` with currency `"XTR"`) unlocking a "👀 See Who Liked You" menu and unlimited daily likes.
+
+Deliverables:
+- Complete runnable source code, PostgreSQL `schema.sql`, `.env.example` (`BOT_TOKEN`, `WEBHOOK_URL`, `DATABASE_URL`, `ADMIN_CHAT_ID`, `PORT`), and a clear `README.md` with Render deployment and `@BotFather` setup steps.
