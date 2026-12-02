@@ -65,6 +65,11 @@ app.post(webhookPaths, async (req, res) => {
       return;
     }
   }
+  if (!bot.isInited()) {
+    res.setHeader("Retry-After", "1");
+    res.sendStatus(503);
+    return;
+  }
   try {
     await bot.handleUpdate(req.body);
     res.sendStatus(200);

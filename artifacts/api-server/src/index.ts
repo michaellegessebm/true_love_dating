@@ -17,6 +17,7 @@ const server = app.listen(port, () => {
 
 async function startBotService() {
   try {
+    await bot.init();
     await registerCommands();
     const webhookUrl = process.env.WEBHOOK_URL;
     if (webhookUrl) {
