@@ -1,5 +1,6 @@
 import { InlineKeyboard, InputFile, Keyboard, type Context } from "grammy";
 import { logger } from "../lib/logger";
+import { notifyAdminOfVerification } from "./admin";
 import {
   activeRelay,
   createReport,
@@ -26,6 +27,7 @@ import {
   setUserLanguage,
   setPreference,
   setShareUsername,
+  submitVerification,
   startRelay,
   updateProfileField,
   type DatingUser,
@@ -36,6 +38,35 @@ import { t, telegramLanguage, type Language, type TranslationKey } from "./i18n"
 
 const GENDERS: Gender[] = ["woman", "man", "nonbinary"];
 const RELAY_HOURLY_LIMIT = 60;
+const VERIFICATION_UPLOAD_TTL_MS = 30 * 60 * 1000;
+const verificationUploads = new Map<string, {
+  selfieFileId: string;
+  selfieMessageId: number;
+  expiresAt: number;
+  timeout: ReturnType<typeof setTimeout>;
+}>();
+
+function clearVerificationUpload(userId: number | string) {
+  const key = String(userId);
+  const upload = verificationUploads.get(key);
+  if (upload) clearTimeout(upload.timeout);
+  verificationUploads.delete(key);
+  return upload;
+}
+
+async function tryDeleteVerificationMessage(ctx: Context, chatId: number | string, messageId: number) {
+  try {
+    await ctx.api.deleteMessage(chatId, messageId);
+  } catch {
+    // Telegram may not allow deleting an older user-submitted message.
+  }
+}
+
+function verifiedBadge(user: DatingUser, language: Language) {
+  return user.verification_status === "approved"
+    ? `\n${t(language, "verification.badge")}`
+    : "";
+}
 
 export function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -164,6 +195,71 @@ export async function beginProfile(ctx: Context) {
   await sendProfileMenu(ctx, user);
 }
 
+export async function requestVerification(ctx: Context) {
+  if (!ctx.from) return;
+  const user = await getUser(ctx.from.id);
+  const language = user?.language ?? "en";
+  if (ctx.chat?.type !== "private") {
+    await ctx.reply(t(language, "verification.privateOnly"));
+    return;
+  }
+  if (!user?.is_complete) {
+    await ctx.reply(t(language, "verification.profileRequired"));
+    return;
+  }
+  const adminId = process.env.ADMIN_CHAT_ID;
+  if (!adminId || !/^\d{1,20}$/.test(adminId)) {
+    await ctx.reply(t(language, "verification.adminUnavailable"));
+    return;
+  }
+  if (user.verification_status === "approved") {
+    await ctx.reply(t(language, "verification.alreadyApproved"));
+    return;
+  }
+  if (user.verification_status === "pending") {
+    await ctx.reply(t(language, "verification.pending"));
+    return;
+  }
+  if (user.flow_state?.step === "verification:id") {
+    const upload = verificationUploads.get(String(ctx.from.id));
+    if (upload && upload.expiresAt > Date.now()) {
+      await ctx.reply(t(language, "verification.idPrompt"));
+      return;
+    }
+    clearVerificationUpload(ctx.from.id);
+    const selfieMessageId = upload?.selfieMessageId ?? user.flow_state.verificationSelfieMessageId;
+    if (selfieMessageId) await tryDeleteVerificationMessage(ctx, ctx.from.id, selfieMessageId);
+    await setFlow(ctx.from.id, null);
+    await ctx.reply(t(language, "verification.expired"));
+  }
+  if (user.flow_state?.step === "verification:selfie") {
+    await ctx.reply(t(language, "verification.selfiePrompt"));
+    return;
+  }
+  await ctx.reply(t(language, "verification.beginPrompt"), {
+    reply_markup: new InlineKeyboard()
+      .text(t(language, "verification.beginButton"), "verify:start")
+      .text(t(language, "verification.cancelButton"), "verify:cancel"),
+  });
+}
+
+async function startVerificationUpload(ctx: Context, user: DatingUser) {
+  if (user.verification_status === "approved") {
+    await ctx.reply(t(user.language, "verification.alreadyApproved"));
+    return;
+  }
+  if (user.verification_status === "pending") {
+    await ctx.reply(t(user.language, "verification.pending"));
+    return;
+  }
+  const oldUpload = clearVerificationUpload(user.telegram_id);
+  const selfieMessageId = oldUpload?.selfieMessageId
+    ?? (user.flow_state?.step === "verification:id" ? user.flow_state.verificationSelfieMessageId : undefined);
+  if (selfieMessageId) await tryDeleteVerificationMessage(ctx, user.telegram_id, selfieMessageId);
+  await setFlow(user.telegram_id, { step: "verification:selfie" });
+  await ctx.reply(t(user.language, "verification.selfiePrompt"));
+}
+
 async function promptCurrentOnboarding(ctx: Context, state: FlowState) {
   const language = ctx.from ? (await getUser(ctx.from.id))?.language ?? "en" : "en";
   const prompts: Record<string, string> = {
@@ -225,6 +321,7 @@ function profileKeyboard(user: DatingUser) {
     .text(t(language, "profile.button.radius", { radius: user.max_distance_km }), "p:edit:radius").row()
     .text(t(language, "profile.button.shareUsername", { status: handle }), "p:share").row()
     .text(t(language, "profile.button.sharePhone", { status: user.share_phone ? t(language, "status.active") : t(language, "profile.phone.off") }), "p:phone").row()
+    .text(t(language, "profile.button.verification"), "verify:begin").row()
     .text(t(language, user.is_paused ? "profile.button.resume" : "profile.button.pause"), "p:pause");
 }
 
@@ -241,6 +338,7 @@ async function sendProfileMenu(ctx: Context, user: DatingUser) {
     t(language, "profile.bio", { bio: escapeHtml(user.bio || t(language, "status.notSet")) }),
     t(language, "profile.phone", { status: t(language, user.share_phone ? "profile.phone.on" : "profile.phone.off") }),
     t(language, "profile.discovery", { status: t(language, user.is_paused ? "status.paused" : "status.active") }),
+    t(language, "profile.verification", { status: t(language, `verification.status.${user.verification_status}`) }),
   ].join("\n");
   await ctx.reply(caption, {
     parse_mode: "HTML",
@@ -276,6 +374,27 @@ export async function handleCallback(ctx: Context) {
     } else {
       await showHome(ctx, "language.changed");
     }
+    return;
+  }
+
+  if (data === "verify:begin") {
+    await requestVerification(ctx);
+    return;
+  }
+  if (data === "verify:start") {
+    await startVerificationUpload(ctx, user);
+    return;
+  }
+  if (data === "verify:cancel") {
+    if (user.flow_state?.step.startsWith("verification:")) {
+      const upload = clearVerificationUpload(userId);
+      if (upload) await tryDeleteVerificationMessage(ctx, userId, upload.selfieMessageId);
+      else if (user.flow_state.verificationSelfieMessageId) {
+        await tryDeleteVerificationMessage(ctx, userId, user.flow_state.verificationSelfieMessageId);
+      }
+      await setFlow(userId, null);
+    }
+    await ctx.reply(t(user.language, "verification.cancelled"));
     return;
   }
 
@@ -478,10 +597,95 @@ export async function handleMessageFlow(ctx: Context) {
   const state = user?.flow_state;
   if (!user || !state) return false;
   const language = user.language;
+  if (state.step.startsWith("verification:") && ctx.chat?.type !== "private") {
+    if ("photo" in ctx.message) {
+      try {
+        await ctx.deleteMessage();
+      } catch {
+        // The bot may not have permission to delete messages in this group.
+      }
+    }
+    await ctx.reply(t(language, "verification.privateOnly"));
+    return true;
+  }
   const text = "text" in ctx.message ? (ctx.message.text ?? "").trim() : "";
   const photo = "photo" in ctx.message ? ctx.message.photo?.at(-1)?.file_id : undefined;
 
   switch (state.step) {
+    case "verification:selfie": {
+      if (!photo) {
+        await ctx.reply(t(language, "verification.selfiePrompt"));
+        return true;
+      }
+      const key = String(ctx.from.id);
+      const previous = clearVerificationUpload(ctx.from.id);
+      if (previous) await tryDeleteVerificationMessage(ctx, ctx.from.id, previous.selfieMessageId);
+      const timeout = setTimeout(() => {
+        const expired = verificationUploads.get(key);
+        if (expired) {
+          void ctx.api.deleteMessage(key, expired.selfieMessageId).catch(() => {});
+          verificationUploads.delete(key);
+        }
+      }, VERIFICATION_UPLOAD_TTL_MS);
+      timeout.unref();
+      verificationUploads.set(key, {
+        selfieFileId: photo,
+        selfieMessageId: ctx.message.message_id,
+        expiresAt: Date.now() + VERIFICATION_UPLOAD_TTL_MS,
+        timeout,
+      });
+      await setFlow(ctx.from.id, {
+        step: "verification:id",
+        verificationSelfieMessageId: ctx.message.message_id,
+      });
+      await ctx.reply(t(language, "verification.idPrompt"));
+      return true;
+    }
+    case "verification:id": {
+      if (!photo) {
+        await ctx.reply(t(language, "verification.idRequired"));
+        return true;
+      }
+      const upload = verificationUploads.get(String(ctx.from.id));
+      if (!upload || upload.expiresAt <= Date.now()) {
+        clearVerificationUpload(ctx.from.id);
+        await setFlow(ctx.from.id, null);
+        const selfieMessageId = upload?.selfieMessageId ?? state.verificationSelfieMessageId;
+        if (selfieMessageId) await tryDeleteVerificationMessage(ctx, ctx.from.id, selfieMessageId);
+        await tryDeleteVerificationMessage(ctx, ctx.from.id, ctx.message.message_id);
+        await ctx.reply(t(language, "verification.expired"));
+        return true;
+      }
+      const adminId = process.env.ADMIN_CHAT_ID;
+      if (!adminId || !/^\d{1,20}$/.test(adminId)) {
+        await ctx.reply(t(language, "verification.adminUnavailable"));
+        return true;
+      }
+      const submitted = await submitVerification(
+        ctx.from.id,
+        upload.selfieFileId,
+        photo,
+        [upload.selfieMessageId, ctx.message.message_id],
+      );
+      clearVerificationUpload(ctx.from.id);
+      if (!submitted) {
+        await setFlow(ctx.from.id, null);
+        await Promise.all([
+          tryDeleteVerificationMessage(ctx, ctx.from.id, upload.selfieMessageId),
+          tryDeleteVerificationMessage(ctx, ctx.from.id, ctx.message.message_id),
+        ]);
+        const current = await getUser(ctx.from.id);
+        await ctx.reply(t(language, current?.verification_status === "pending" ? "verification.pending" : "verification.expired"));
+        return true;
+      }
+      await ctx.reply(t(language, "verification.submitted"));
+      try {
+        await notifyAdminOfVerification(ctx, String(ctx.from.id));
+  } catch {
+    logger.error("Verification request saved but admin notification failed");
+      }
+      return true;
+    }
     case "o:name":
     case "p:name": {
       if (text.length < 1 || text.length > 40) {
@@ -636,8 +840,15 @@ export async function handleMessageFlow(ctx: Context) {
 
 export async function cancelFlow(ctx: Context) {
   if (!ctx.from) return;
+  const user = await getUser(ctx.from.id);
+  const verification = user?.flow_state?.step.startsWith("verification:");
+  const upload = clearVerificationUpload(ctx.from.id);
+  if (upload) await tryDeleteVerificationMessage(ctx, ctx.from.id, upload.selfieMessageId);
+  else if (verification && user?.flow_state?.verificationSelfieMessageId) {
+    await tryDeleteVerificationMessage(ctx, ctx.from.id, user.flow_state.verificationSelfieMessageId);
+  }
   await setFlow(ctx.from.id, null);
-  await showHome(ctx, "profile.saved");
+  await showHome(ctx, verification ? "verification.cancelled" : "profile.saved");
 }
 
 function distanceLabel(viewer: DatingUser, candidate: DatingUser, language: Language = viewer.language) {
@@ -662,6 +873,7 @@ function cardCaption(viewer: DatingUser, candidate: DatingUser) {
   return t(language, "discovery.card", {
     name: escapeHtml(candidate.display_name ?? t(language, "status.member")),
     age: candidate.age ?? "—",
+    verified: verifiedBadge(candidate, language),
     gender: t(language, "profile.gender", {
       gender: candidate.gender ? genderLabel(candidate.gender, language) : t(language, "status.notSet"),
     }),
@@ -837,6 +1049,7 @@ export async function showMatches(ctx: Context) {
       t(language, "matches.card", {
         name: escapeHtml(match.display_name ?? t(language, "status.member")),
         age: match.age ?? "—",
+        verified: verifiedBadge(match, language),
         username,
         city: escapeHtml(match.city ? cityLabel(match.city, language) : ""),
       }),
@@ -852,6 +1065,7 @@ function matchReviewCaption(viewer: DatingUser, match: DatingUser, photoIndex: n
   return `${t(language, "discovery.card", {
     name: escapeHtml(match.display_name ?? t(language, "status.member")),
     age: match.age ?? "—",
+    verified: verifiedBadge(match, language),
     gender: t(language, "matches.gender", { gender }),
     location: escapeHtml(distanceLabel(viewer, match, language)),
     bio: escapeHtml(match.bio || t(language, "discovery.noBio")),
@@ -1002,6 +1216,7 @@ export async function showLikedBy(ctx: Context) {
       caption: t(user.language, "discovery.card", {
         name: escapeHtml(likedBy.display_name ?? t(user.language, "status.member")),
         age: likedBy.age ?? "—",
+        verified: verifiedBadge(likedBy, user.language),
         gender: t(user.language, "profile.gender", {
           gender: likedBy.gender ? genderLabel(likedBy.gender, user.language) : t(user.language, "status.notSet"),
         }),

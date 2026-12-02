@@ -2,11 +2,13 @@ import { pool } from "@workspace/db";
 import type { Language } from "./i18n";
 
 export type Gender = "woman" | "man" | "nonbinary";
+export type VerificationStatus = "unverified" | "pending" | "approved" | "rejected";
 export type FlowState = {
   step: string;
   photos?: string[];
   minAge?: number;
   text?: string;
+  verificationSelfieMessageId?: number;
 };
 
 export interface DatingUser {
@@ -32,6 +34,14 @@ export interface DatingUser {
   preferred_max_age: number;
   max_distance_km: number;
   is_banned: boolean;
+  verification_status: VerificationStatus;
+  verification_selfie_file_id: string | null;
+  verification_id_file_id: string | null;
+  verification_user_message_ids: number[];
+  verification_admin_message_ids: number[];
+  verification_submitted_at: Date | null;
+  verification_reviewed_at: Date | null;
+  verification_reviewed_by: string | null;
   vip_expires_at: Date | null;
   flow_state: FlowState | null;
 }
@@ -419,14 +429,111 @@ export async function getAdminSummary() {
     active_profiles: string;
     banned_users: string;
     pending_reports: string;
+    pending_verifications: string;
   }>(
     `SELECT
        (SELECT COUNT(*) FROM dating_users)::text AS users,
        (SELECT COUNT(*) FROM dating_users WHERE is_complete AND NOT is_paused AND NOT is_banned)::text AS active_profiles,
        (SELECT COUNT(*) FROM dating_users WHERE is_banned)::text AS banned_users,
-       (SELECT COUNT(*) FROM reports WHERE reviewed_at IS NULL)::text AS pending_reports`,
+       (SELECT COUNT(*) FROM reports WHERE reviewed_at IS NULL)::text AS pending_reports,
+       (SELECT COUNT(*) FROM dating_users WHERE verification_status = 'pending')::text AS pending_verifications`,
   );
   return result.rows[0]!;
+}
+
+export async function submitVerification(
+  userId: number | string,
+  selfieFileId: string,
+  idFileId: string,
+  userMessageIds: number[],
+) {
+  const result = await pool.query(
+    `UPDATE dating_users
+     SET verification_status = 'pending',
+         verification_selfie_file_id = $2,
+         verification_id_file_id = $3,
+         verification_user_message_ids = $4,
+         verification_admin_message_ids = '{}',
+         verification_submitted_at = NOW(),
+         verification_reviewed_at = NULL,
+         verification_reviewed_by = NULL,
+         flow_state = NULL,
+         updated_at = NOW()
+     WHERE telegram_id = $1 AND is_complete = TRUE
+       AND verification_status IN ('unverified', 'rejected')
+     RETURNING telegram_id`,
+    [userId, selfieFileId, idFileId, userMessageIds],
+  );
+  return Boolean(result.rowCount);
+}
+
+export async function getPendingVerifications() {
+  const result = await pool.query<{
+    telegram_id: string;
+    language: Language;
+    display_name: string | null;
+    age: number | null;
+    verification_selfie_file_id: string;
+    verification_id_file_id: string;
+    verification_admin_message_ids: number[];
+  }>(
+    `SELECT telegram_id::text, language, display_name, age,
+            verification_selfie_file_id, verification_id_file_id,
+            verification_admin_message_ids
+     FROM dating_users
+     WHERE verification_status = 'pending'
+       AND verification_selfie_file_id IS NOT NULL
+       AND verification_id_file_id IS NOT NULL
+     ORDER BY verification_submitted_at ASC`,
+  );
+  return result.rows;
+}
+
+export async function setVerificationAdminMessages(userId: string, messageIds: number[]) {
+  const result = await pool.query(
+    `UPDATE dating_users SET verification_admin_message_ids = $2, updated_at = NOW()
+     WHERE telegram_id = $1 AND verification_status = 'pending'`,
+    [userId, messageIds],
+  );
+  return Boolean(result.rowCount);
+}
+
+export async function reviewVerification(
+  userId: string,
+  adminId: number,
+  decision: "approved" | "rejected",
+) {
+  const result = await pool.query<{
+    telegram_id: string;
+    language: Language;
+    verification_user_message_ids: number[];
+    verification_admin_message_ids: number[];
+  }>(
+    `WITH old_media AS MATERIALIZED (
+       SELECT verification_user_message_ids, verification_admin_message_ids
+       FROM dating_users
+       WHERE telegram_id = $1 AND verification_status = 'pending'
+     ),
+     reviewed AS (
+       UPDATE dating_users
+       SET verification_status = $2,
+           verification_selfie_file_id = NULL,
+           verification_id_file_id = NULL,
+           verification_user_message_ids = '{}',
+           verification_admin_message_ids = '{}',
+           verification_reviewed_at = NOW(),
+           verification_reviewed_by = $3,
+           updated_at = NOW()
+       WHERE telegram_id = $1 AND verification_status = 'pending'
+       RETURNING telegram_id::text, language
+     )
+     SELECT reviewed.telegram_id, reviewed.language,
+            old_media.verification_user_message_ids,
+            old_media.verification_admin_message_ids
+     FROM reviewed CROSS JOIN old_media`,
+    [userId, decision, adminId],
+  );
+  return result.rows[0] ?? null;
 }
 
 export async function getPendingReports() {

@@ -68,12 +68,14 @@ Phone sharing is off by default. A user must share their own Telegram contact in
 - `/browse` — discover profiles and like, pass, super-like, view photos, or report
 - `/matches` — view mutual matches, open an anonymous relay, or reveal an opted-in username
 - `/language` — change between English and Amharic
+- `/verify` — optionally submit a selfie and government ID for admin review
 - `/vip` — native Telegram Stars invoice for 30 days of VIP
 - `/paysupport` — payment support instructions
 - `/endchat` — end an active relay
 - `/cancel` — cancel the current profile edit/onboarding step
 - `/admin` — view admin status and controls
 - `/adminreports` — review reports
+- `/adminverifications` — review pending selfie and ID submissions
 - `/adminuser <Telegram ID>` — inspect, pause, or ban an account
 - `/adminbroadcast` — preview and confirm a text announcement
 
@@ -81,6 +83,8 @@ The configured admin can pause discovery globally and send broadcasts only after
 
 Reports hide the profile from the reporter immediately and are saved in PostgreSQL. If `ADMIN_CHAT_ID` is set, the bot sends it a moderation alert. Free users have 30 likes per rolling 24 hours; VIP users have unlimited likes and can see incoming likes. Anonymous relay messages are rate-limited to 60 per hour per user.
 
+Profile verification is optional and available after profile setup. Users send a selfie and government ID in a private bot chat; the configured admin receives the photos and approves or rejects them from `/adminverifications`. Approved profiles show a verified badge. Photo references and Telegram message IDs are cleared from the database after a decision, and the bot attempts to delete both the user's uploads and admin review copies. Telegram deletion can be limited by its rules, and Telegram may retain service copies; bot chats are not Secret Chats. Incomplete uploads expire after 30 minutes.
+
 ## Database
 
-`schema.sql` is the source-of-truth schema. `pnpm --filter @workspace/api-server run db:migrate` creates the required tables and adds missing fields idempotently. Profiles, phone opt-ins, age/location preferences, likes, matches, reports, relay sessions, rate-limit events, admin settings, and VIP payments are stored in PostgreSQL.
+`schema.sql` is the source-of-truth schema. `pnpm --filter @workspace/api-server run db:migrate` creates the required tables and adds missing fields idempotently. Profiles, phone opt-ins, age/location preferences, verification status and pending photo references, likes, matches, reports, relay sessions, rate-limit events, admin settings, and VIP payments are stored in PostgreSQL.

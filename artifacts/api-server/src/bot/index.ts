@@ -4,6 +4,7 @@ import {
   adminDashboard,
   adminReports,
   adminUserCommand,
+  adminVerifications,
   beginAdminBroadcast,
   handleAdminCallback,
   handleAdminMessage,
@@ -19,6 +20,7 @@ import {
   mainKeyboard,
   relayIncomingMessage,
   resolvePayment,
+  requestVerification,
   showLanguagePicker,
   sendVipInvoice,
   showHome,
@@ -57,6 +59,7 @@ bot.command("browse", showNextCandidate);
 bot.command("matches", showMatches);
 bot.command("vip", sendVipInvoice);
 bot.command("language", showLanguagePicker);
+bot.command("verify", requestVerification);
 bot.command("paysupport", async (ctx) => {
   const user = ctx.from ? await getUser(ctx.from.id) : null;
   await ctx.reply(t(user?.language ?? "en", "support.payment"));
@@ -76,6 +79,7 @@ bot.command("help", async (ctx) => {
 });
 bot.command("admin", adminDashboard);
 bot.command("adminreports", adminReports);
+bot.command("adminverifications", adminVerifications);
 bot.command("adminuser", adminUserCommand);
 bot.command("adminbroadcast", beginAdminBroadcast);
 
@@ -143,6 +147,7 @@ export async function registerCommands() {
     { command: "matches", description: "View your matches" },
     { command: "vip", description: "See VIP options" },
     { command: "language", description: "Change bot language" },
+    { command: "verify", description: "Request profile verification" },
     { command: "paysupport", description: "Get payment support" },
     { command: "endchat", description: "End your anonymous chat" },
     { command: "cancel", description: "Cancel profile editing" },
@@ -155,6 +160,7 @@ export async function registerCommands() {
         ...commands,
         { command: "admin", description: "Open admin controls" },
         { command: "adminreports", description: "Review pending reports" },
+        { command: "adminverifications", description: "Review selfie and ID verification requests" },
         { command: "adminuser", description: "Inspect a user by Telegram ID" },
         { command: "adminbroadcast", description: "Prepare a broadcast" },
       ],

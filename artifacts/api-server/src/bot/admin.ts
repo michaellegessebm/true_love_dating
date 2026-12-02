@@ -5,12 +5,15 @@ import {
   getAdminSummary,
   getBotSetting,
   getBroadcastRecipients,
+  getPendingVerifications,
   getPendingReports,
   getUser,
+  reviewVerification,
   reviewReport,
   setAdminPaused,
   setBanned,
   setBotSetting,
+  setVerificationAdminMessages,
   setFlow,
   ensureUser,
   type FlowState,
@@ -33,6 +36,7 @@ function adminKeyboard(discoveryPaused: boolean, language: Language) {
   return new InlineKeyboard()
     .text(t(language, "admin.reviewReports"), "admin:reports")
     .text(t(language, discoveryPaused ? "admin.resumeDiscovery" : "admin.pauseDiscovery"), "admin:toggle_discovery").row()
+    .text(t(language, "admin.pendingVerifications"), "admin:verifications")
     .text(t(language, "admin.startBroadcast"), "admin:broadcast_begin");
 }
 
@@ -54,6 +58,7 @@ export async function adminDashboard(ctx: Context) {
       active: summary.active_profiles,
       banned: summary.banned_users,
       reports: summary.pending_reports,
+      verifications: summary.pending_verifications,
       discovery: t(language, isPaused ? "admin.discoveryPaused" : "admin.discoveryActive"),
     }),
     { parse_mode: "HTML", reply_markup: adminKeyboard(isPaused, language) },
@@ -125,12 +130,105 @@ export async function adminUserCommand(ctx: Context) {
       gender: user.gender ? t(language, `gender.${user.gender}`) : t(language, "status.notSet"),
       city: escapeHtml(user.city ?? t(language, "status.notSet")),
       profile: t(language, user.is_complete ? "admin.profileComplete" : "admin.profileIncomplete"),
+      verification: t(language, `verification.status.${user.verification_status}`),
       discovery: t(language, user.is_paused ? "admin.discoveryPaused" : "admin.discoveryActive"),
       account: t(language, user.is_banned ? "admin.accountBanned" : "admin.discoveryActive"),
       reports: t(language, user.is_banned ? "admin.accountBanned" : "admin.reviewReportsHint"),
     }),
     { parse_mode: "HTML", reply_markup: keyboard },
   );
+}
+
+async function deleteVerificationMessages(
+  ctx: Context,
+  userId: string,
+  userMessageIds: number[],
+  adminMessageIds: number[],
+) {
+  const adminId = process.env.ADMIN_CHAT_ID;
+  const deletions = [
+    ...userMessageIds.map((messageId) => ctx.api.deleteMessage(userId, messageId)),
+    ...(adminId
+      ? adminMessageIds.map((messageId) => ctx.api.deleteMessage(adminId, messageId))
+      : []),
+  ];
+  const results = await Promise.allSettled(deletions);
+  const failed = results.filter((result) => result.status === "rejected").length;
+  if (failed) {
+    logger.warn({ failed }, "Some verification messages could not be deleted by Telegram");
+  }
+}
+
+async function sendVerificationForReview(
+  ctx: Context,
+  request: Awaited<ReturnType<typeof getPendingVerifications>>[number],
+) {
+  const adminId = process.env.ADMIN_CHAT_ID;
+  if (!adminId || !/^\d{1,20}$/.test(adminId)) {
+    throw new Error("A valid ADMIN_CHAT_ID is required to review verification requests");
+  }
+  const admin = await getUser(adminId);
+  const language = admin?.language ?? "en";
+  const name = escapeHtml(request.display_name ?? t(language, "admin.profileIncomplete"));
+  const captionValues = { name, userId: request.telegram_id };
+  const sentMessages: number[] = [];
+  try {
+    const selfie = await ctx.api.sendPhoto(adminId, request.verification_selfie_file_id, {
+      caption: t(language, "admin.verificationSelfieCaption", captionValues),
+      parse_mode: "HTML",
+    });
+    sentMessages.push(selfie.message_id);
+    const idPhoto = await ctx.api.sendPhoto(adminId, request.verification_id_file_id, {
+      caption: t(language, "admin.verificationIdCaption", captionValues),
+      parse_mode: "HTML",
+    });
+    sentMessages.push(idPhoto.message_id);
+    const saved = await setVerificationAdminMessages(request.telegram_id, sentMessages);
+    if (!saved) {
+      await deleteVerificationMessages(ctx, request.telegram_id, [], sentMessages);
+      return;
+    }
+    await ctx.api.editMessageReplyMarkup(adminId, idPhoto.message_id, {
+      reply_markup: new InlineKeyboard()
+        .text(t(language, "admin.approveVerification"), `admin:verification:${request.telegram_id}:approve`)
+        .text(t(language, "admin.rejectVerification"), `admin:verification:${request.telegram_id}:reject`),
+    });
+  } catch (error) {
+    await setVerificationAdminMessages(request.telegram_id, []);
+    await deleteVerificationMessages(ctx, request.telegram_id, [], sentMessages);
+    throw error;
+  }
+}
+
+export async function adminVerifications(ctx: Context) {
+  if (!isAdmin(ctx)) {
+    await ctx.reply(t("en", "admin.access"));
+    return;
+  }
+  const language = await getAdminLanguage(ctx);
+  const pending = await getPendingVerifications();
+  if (pending.length === 0) {
+    await ctx.reply(t(language, "admin.verificationsEmpty"));
+    return;
+  }
+  await ctx.reply(t(language, "admin.verificationQueueCount", { count: pending.length }));
+  for (const request of pending) {
+    if (request.verification_admin_message_ids.length >= 2) continue;
+    try {
+      await sendVerificationForReview(ctx, request);
+    } catch {
+      logger.error("Could not send verification photos to the configured admin");
+    }
+  }
+}
+
+export async function notifyAdminOfVerification(
+  ctx: Context,
+  userId: string,
+) {
+  const request = (await getPendingVerifications()).find((item) => item.telegram_id === userId);
+  if (!request) return;
+  await sendVerificationForReview(ctx, request);
 }
 
 export async function beginAdminBroadcast(ctx: Context) {
@@ -208,6 +306,10 @@ export async function handleAdminCallback(ctx: Context) {
     await adminDashboard(ctx);
     return;
   }
+  if (data === "admin:verifications") {
+    await adminVerifications(ctx);
+    return;
+  }
   if (data === "admin:broadcast_begin") {
     await beginAdminBroadcast(ctx);
     return;
@@ -242,6 +344,32 @@ export async function handleAdminCallback(ctx: Context) {
   if (type === "report" && targetId && action === "ban") {
     const userId = await banReportedUser(targetId, adminId);
     await ctx.reply(t(language, userId ? "admin.accountBannedReviewed" : "admin.reportAlreadyReviewed", { userId: userId ?? "", id: targetId }));
+    return;
+  }
+  if (type === "verification" && targetId && (action === "approve" || action === "reject")) {
+    const decision = action === "approve" ? "approved" : "rejected";
+    const review = await reviewVerification(targetId, adminId, decision);
+    if (!review) {
+      await ctx.reply(t(language, "admin.verificationAlreadyHandled"));
+      return;
+    }
+    await deleteVerificationMessages(
+      ctx,
+      review.telegram_id,
+      review.verification_user_message_ids,
+      review.verification_admin_message_ids,
+    );
+    try {
+      await ctx.api.sendMessage(
+        review.telegram_id,
+        t(review.language, decision === "approved" ? "verification.approved" : "verification.rejected"),
+      );
+    } catch (error) {
+      logger.warn({ err: error, userId: review.telegram_id }, "Could not notify user of verification decision");
+    }
+    await ctx.reply(t(language, decision === "approved" ? "admin.verificationApproved" : "admin.verificationRejected", {
+      userId: review.telegram_id,
+    }));
     return;
   }
   if (type === "user" && targetId && action === "ban") {

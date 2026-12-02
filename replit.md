@@ -37,6 +37,7 @@ A Telegram-only dating bot for adult users, with PostgreSQL-backed profiles, dis
 - User-facing bot messages and menus support English and Amharic; `/language` changes the saved choice.
 - New starters choose a language on the welcome image at `artifacts/api-server/assets/welcome.png`.
 - Telegram photo `file_id` values are stored instead of copying user photos to object storage.
+- Optional verification photos are submitted in private bot chats, reviewed only through the configured admin account, and their database references are cleared after a decision.
 - Webhook mode requires a shared secret; long polling is only for local development.
 
 ## Product

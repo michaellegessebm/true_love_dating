@@ -38,6 +38,14 @@ CREATE TABLE IF NOT EXISTS dating_users (
   preferred_max_age INTEGER NOT NULL DEFAULT 120,
   max_distance_km INTEGER NOT NULL DEFAULT 50,
   is_banned BOOLEAN NOT NULL DEFAULT FALSE,
+  verification_status TEXT NOT NULL DEFAULT 'unverified',
+  verification_selfie_file_id TEXT,
+  verification_id_file_id TEXT,
+  verification_user_message_ids INTEGER[] NOT NULL DEFAULT '{}',
+  verification_admin_message_ids INTEGER[] NOT NULL DEFAULT '{}',
+  verification_submitted_at TIMESTAMPTZ,
+  verification_reviewed_at TIMESTAMPTZ,
+  verification_reviewed_by BIGINT,
   banned_at TIMESTAMPTZ,
   banned_by BIGINT,
   vip_expires_at TIMESTAMPTZ,
@@ -57,6 +65,14 @@ ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS preferred_min_age INTEGER NOT 
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS preferred_max_age INTEGER NOT NULL DEFAULT 120;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS max_distance_km INTEGER NOT NULL DEFAULT 50;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'unverified';
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_selfie_file_id TEXT;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_id_file_id TEXT;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_user_message_ids INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_admin_message_ids INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_submitted_at TIMESTAMPTZ;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_reviewed_at TIMESTAMPTZ;
+ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS verification_reviewed_by BIGINT;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ;
 ALTER TABLE dating_users ADD COLUMN IF NOT EXISTS banned_by BIGINT;
 
@@ -77,6 +93,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dating_users_distance_check') THEN
     ALTER TABLE dating_users ADD CONSTRAINT dating_users_distance_check
       CHECK (max_distance_km BETWEEN 1 AND 5000);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dating_users_verification_status_check') THEN
+    ALTER TABLE dating_users ADD CONSTRAINT dating_users_verification_status_check
+      CHECK (verification_status IN ('unverified', 'pending', 'approved', 'rejected'));
   END IF;
 END
 $$;
