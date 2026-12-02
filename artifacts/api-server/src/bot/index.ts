@@ -4,6 +4,7 @@ import {
   adminDashboard,
   adminReports,
   adminUserCommand,
+  adminUsers,
   adminVerifications,
   beginAdminBroadcast,
   handleAdminCallback,
@@ -80,6 +81,7 @@ bot.command("help", async (ctx) => {
 bot.command("admin", adminDashboard);
 bot.command("adminreports", adminReports);
 bot.command("adminverifications", adminVerifications);
+bot.command("adminusers", adminUsers);
 bot.command("adminuser", adminUserCommand);
 bot.command("adminbroadcast", beginAdminBroadcast);
 
@@ -161,6 +163,7 @@ export async function registerCommands() {
         { command: "admin", description: "Open admin controls" },
         { command: "adminreports", description: "Review pending reports" },
         { command: "adminverifications", description: "Review selfie and ID verification requests" },
+        { command: "adminusers", description: "Browse and manage user accounts" },
         { command: "adminuser", description: "Inspect a user by Telegram ID" },
         { command: "adminbroadcast", description: "Prepare a broadcast" },
       ],

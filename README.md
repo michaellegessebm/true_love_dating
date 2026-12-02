@@ -76,10 +76,11 @@ Phone sharing is off by default. A user must share their own Telegram contact in
 - `/admin` — view admin status and controls
 - `/adminreports` — review reports
 - `/adminverifications` — review pending selfie and ID submissions
+- `/adminusers` — browse user accounts
 - `/adminuser <Telegram ID>` — inspect, pause, or ban an account
 - `/adminbroadcast` — preview and confirm a text announcement
 
-The configured admin can pause discovery globally and send broadcasts only after confirming a preview. `ADMIN_CHAT_ID` is configured in this Replit project; set the same administrator’s Telegram user ID in Render.
+The configured admin can browse or search user accounts, pause or ban accounts, review reports and verification submissions, pause discovery globally, and send broadcasts only after confirming a preview. `ADMIN_CHAT_ID` is configured in this Replit project; set the same administrator’s Telegram user ID in Render.
 
 Reports hide the profile from the reporter immediately and are saved in PostgreSQL. If `ADMIN_CHAT_ID` is set, the bot sends it a moderation alert. Free users have 30 likes per rolling 24 hours; VIP users have unlimited likes and can see incoming likes. Anonymous relay messages are rate-limited to 60 per hour per user.
 

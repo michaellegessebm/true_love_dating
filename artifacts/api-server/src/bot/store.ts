@@ -441,6 +441,20 @@ export async function getAdminSummary() {
   return result.rows[0]!;
 }
 
+export async function getAdminUsers(offset: number, limit = 11) {
+  const result = await pool.query<{
+    telegram_id: string;
+    display_name: string | null;
+  }>(
+    `SELECT telegram_id::text, display_name
+     FROM dating_users
+     ORDER BY created_at DESC, telegram_id DESC
+     LIMIT $1 OFFSET $2`,
+    [limit, offset],
+  );
+  return result.rows;
+}
+
 export async function submitVerification(
   userId: number | string,
   selfieFileId: string,

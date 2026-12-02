@@ -3,6 +3,7 @@ import { logger } from "../lib/logger";
 import {
   banReportedUser,
   getAdminSummary,
+  getAdminUsers,
   getBotSetting,
   getBroadcastRecipients,
   getPendingVerifications,
@@ -34,9 +35,11 @@ async function getAdminLanguage(ctx: Context): Promise<Language> {
 
 function adminKeyboard(discoveryPaused: boolean, language: Language) {
   return new InlineKeyboard()
+    .text(t(language, "admin.manageUsers"), "admin:users:0")
+    .text(t(language, "admin.findUser"), "admin:user_search").row()
     .text(t(language, "admin.reviewReports"), "admin:reports")
-    .text(t(language, discoveryPaused ? "admin.resumeDiscovery" : "admin.pauseDiscovery"), "admin:toggle_discovery").row()
-    .text(t(language, "admin.pendingVerifications"), "admin:verifications")
+    .text(t(language, "admin.pendingVerifications"), "admin:verifications").row()
+    .text(t(language, discoveryPaused ? "admin.resumeDiscovery" : "admin.pauseDiscovery"), "admin:toggle_discovery")
     .text(t(language, "admin.startBroadcast"), "admin:broadcast_begin");
 }
 
@@ -63,6 +66,64 @@ export async function adminDashboard(ctx: Context) {
     }),
     { parse_mode: "HTML", reply_markup: adminKeyboard(isPaused, language) },
   );
+}
+
+async function sendAdminUserDetails(ctx: Context, userId: string, language: Language) {
+  const user = await getUser(userId);
+  if (!user) {
+    await ctx.reply(t(language, "admin.noAccount"));
+    return;
+  }
+  const keyboard = new InlineKeyboard()
+    .text(t(language, user.is_paused ? "admin.resumeUser" : "admin.pauseUser"), `admin:user:${userId}:pause`)
+    .text(t(language, user.is_banned ? "admin.unbanUser" : "admin.banUser"), `admin:user:${userId}:ban`).row()
+    .text(t(language, "admin.manageUsers"), "admin:users:0")
+    .text(t(language, "admin.findUser"), "admin:user_search");
+  await ctx.reply(
+    t(language, "admin.userCard", {
+      name: escapeHtml(user.display_name ?? t(language, "admin.profileIncomplete")),
+      userId: user.telegram_id,
+      age: user.age ?? t(language, "status.notSet"),
+      gender: user.gender ? t(language, `gender.${user.gender}`) : t(language, "status.notSet"),
+      city: escapeHtml(user.city ?? t(language, "status.notSet")),
+      profile: t(language, user.is_complete ? "admin.profileComplete" : "admin.profileIncomplete"),
+      verification: t(language, `verification.status.${user.verification_status}`),
+      discovery: t(language, user.is_paused ? "admin.discoveryPaused" : "admin.discoveryActive"),
+      account: t(language, user.is_banned ? "admin.accountBanned" : "admin.discoveryActive"),
+      reports: t(language, user.is_banned ? "admin.accountBanned" : "admin.reviewReportsHint"),
+    }),
+    { parse_mode: "HTML", reply_markup: keyboard },
+  );
+}
+
+async function sendAdminUserList(ctx: Context, language: Language, page: number) {
+  const users = await getAdminUsers(page * 10, 11);
+  if (users.length === 0 && page === 0) {
+    await ctx.reply(t(language, "admin.usersEmpty"));
+    return;
+  }
+  const keyboard = new InlineKeyboard();
+  for (const user of users.slice(0, 10)) {
+    const name = user.display_name?.slice(0, 24);
+    keyboard.text(name ? `${name} · ${user.telegram_id}` : user.telegram_id, `admin:member:${user.telegram_id}:view`).row();
+  }
+  if (page > 0) keyboard.text(t(language, "admin.pagePrevious"), `admin:users:${page - 1}`);
+  if (users.length > 10) keyboard.text(t(language, "admin.pageNext"), `admin:users:${page + 1}`);
+  if (page > 0 || users.length > 10) keyboard.row();
+  keyboard.text(t(language, "admin.findUser"), "admin:user_search")
+    .text(t(language, "admin.dashboardHome"), "admin:home");
+  await ctx.reply(
+    `${t(language, "admin.usersHeading")}\n${t(language, "admin.pageLabel", { page: page + 1 })}`,
+    { reply_markup: keyboard },
+  );
+}
+
+export async function adminUsers(ctx: Context) {
+  if (!isAdmin(ctx)) {
+    await ctx.reply(t("en", "admin.access"));
+    return;
+  }
+  await sendAdminUserList(ctx, await getAdminLanguage(ctx), 0);
 }
 
 export async function adminReports(ctx: Context) {
@@ -114,29 +175,7 @@ export async function adminUserCommand(ctx: Context) {
     await ctx.reply(t(language, "admin.usage"));
     return;
   }
-  const user = await getUser(userId);
-  if (!user) {
-    await ctx.reply(t(language, "admin.noAccount"));
-    return;
-  }
-  const keyboard = new InlineKeyboard()
-    .text(t(language, user.is_paused ? "admin.resumeUser" : "admin.pauseUser"), `admin:user:${userId}:pause`)
-    .text(t(language, user.is_banned ? "admin.unbanUser" : "admin.banUser"), `admin:user:${userId}:ban`);
-  await ctx.reply(
-    t(language, "admin.userCard", {
-      name: escapeHtml(user.display_name ?? t(language, "admin.profileIncomplete")),
-      userId: user.telegram_id,
-      age: user.age ?? t(language, "status.notSet"),
-      gender: user.gender ? t(language, `gender.${user.gender}`) : t(language, "status.notSet"),
-      city: escapeHtml(user.city ?? t(language, "status.notSet")),
-      profile: t(language, user.is_complete ? "admin.profileComplete" : "admin.profileIncomplete"),
-      verification: t(language, `verification.status.${user.verification_status}`),
-      discovery: t(language, user.is_paused ? "admin.discoveryPaused" : "admin.discoveryActive"),
-      account: t(language, user.is_banned ? "admin.accountBanned" : "admin.discoveryActive"),
-      reports: t(language, user.is_banned ? "admin.accountBanned" : "admin.reviewReportsHint"),
-    }),
-    { parse_mode: "HTML", reply_markup: keyboard },
-  );
+  await sendAdminUserDetails(ctx, userId, language);
 }
 
 async function deleteVerificationMessages(
@@ -245,6 +284,18 @@ export async function handleAdminMessage(ctx: Context) {
   if (!ctx.from || !ctx.message || !isAdmin(ctx)) return false;
   const user = await getUser(ctx.from.id);
   const language = user?.language ?? "en";
+  if (user?.flow_state?.step === "admin:user_lookup") {
+    const userId = "text" in ctx.message ? (ctx.message.text ?? "").trim() : "";
+    if (!/^\d{1,20}$/.test(userId)) {
+      await ctx.reply(t(language, "admin.lookupInvalid"), {
+        reply_markup: new InlineKeyboard().text(t(language, "admin.cancel"), "admin:user_search_cancel"),
+      });
+      return true;
+    }
+    await setFlow(ctx.from.id, null);
+    await sendAdminUserDetails(ctx, userId, language);
+    return true;
+  }
   if (user?.flow_state?.step === "admin:broadcast_confirm") {
     await ctx.reply(t(language, "admin.confirmPreview"));
     return true;
@@ -296,6 +347,28 @@ export async function handleAdminCallback(ctx: Context) {
   const adminId = ctx.from.id;
   const language = await getAdminLanguage(ctx);
 
+  if (data === "admin:home") {
+    await adminDashboard(ctx);
+    return;
+  }
+  if (data.startsWith("admin:users:")) {
+    const page = Number(data.slice("admin:users:".length));
+    if (!Number.isSafeInteger(page) || page < 0 || page > 10000) return;
+    await sendAdminUserList(ctx, language, page);
+    return;
+  }
+  if (data === "admin:user_search") {
+    await setFlow(adminId, { step: "admin:user_lookup" });
+    await ctx.reply(t(language, "admin.lookupPrompt"), {
+      reply_markup: new InlineKeyboard().text(t(language, "admin.cancel"), "admin:user_search_cancel"),
+    });
+    return;
+  }
+  if (data === "admin:user_search_cancel") {
+    await setFlow(adminId, null);
+    await ctx.reply(t(language, "admin.lookupCancelled"));
+    return;
+  }
   if (data === "admin:reports") {
     await adminReports(ctx);
     return;
@@ -336,6 +409,10 @@ export async function handleAdminCallback(ctx: Context) {
   }
 
   const [, type, targetId, action] = data.split(":");
+  if (type === "member" && targetId && action === "view") {
+    await sendAdminUserDetails(ctx, targetId, language);
+    return;
+  }
   if (type === "report" && targetId && action === "review") {
     const reportedId = await reviewReport(targetId, adminId);
     await ctx.reply(t(language, reportedId ? "admin.reportReviewed" : "admin.reportAlreadyReviewed", { id: targetId }));
@@ -380,6 +457,7 @@ export async function handleAdminCallback(ctx: Context) {
     }
     await setBanned(targetId, adminId, !user.is_banned);
     await ctx.reply(t(language, user.is_banned ? "admin.accountUnbanned" : "admin.accountBannedDiscovery", { userId: targetId }));
+    await sendAdminUserDetails(ctx, targetId, language);
     return;
   }
   if (type === "user" && targetId && action === "pause") {
@@ -390,5 +468,6 @@ export async function handleAdminCallback(ctx: Context) {
     }
     await setAdminPaused(targetId, !user.is_paused);
     await ctx.reply(t(language, user.is_paused ? "admin.userDiscoveryResumed" : "admin.userDiscoveryPaused", { userId: targetId }));
+    await sendAdminUserDetails(ctx, targetId, language);
   }
 }
