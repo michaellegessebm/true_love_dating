@@ -392,6 +392,10 @@ export async function handleCallback(ctx: Context) {
     await handleDiscoveryCallback(ctx, user, data);
     return;
   }
+  if (data.startsWith("m:")) {
+    await handleMatchReviewCallback(ctx, user, data);
+    return;
+  }
   if (data.startsWith("r:")) {
     await handleRelayCallback(ctx, user, data);
     return;
@@ -640,6 +644,7 @@ async function notifyMatch(ctx: Context, firstId: number | string, secondId: str
   if (!first || !second) return;
   const sendFor = async (self: DatingUser, other: DatingUser) => {
     const keyboard = new InlineKeyboard();
+    keyboard.text("👀 View profile", `m:view:${other.telegram_id}`).row();
     if (other.username && other.share_username) {
       keyboard.url("🔗 View Telegram Profile", `https://t.me/${other.username}`).row();
     }
@@ -734,12 +739,13 @@ export async function showMatches(ctx: Context) {
     await ctx.reply("No matches yet. Use Find Matches to meet people.");
     return;
   }
-  await ctx.reply(`You have ${matches.length} match${matches.length === 1 ? "" : "es"}. Choose one to chat:`);
+  await ctx.reply(`You have ${matches.length} match${matches.length === 1 ? "" : "es"}. Tap View profile to review their photos and information, or choose a chat action.`);
   for (const match of matches.slice(0, 20)) {
     const username = match.username && match.share_username
       ? `\nTelegram: @${escapeHtml(match.username)}`
       : "";
     const keyboard = new InlineKeyboard();
+    keyboard.text("👀 View profile", `m:view:${match.telegram_id}`).row();
     if (match.username && match.share_username) {
       keyboard.url("🔗 View Telegram Profile", `https://t.me/${match.username}`).row();
     }
@@ -752,6 +758,60 @@ export async function showMatches(ctx: Context) {
       `<b>${escapeHtml(match.display_name ?? "Member")}, ${match.age}</b>${username}\n${escapeHtml(match.city ?? "")}`,
       { parse_mode: "HTML", reply_markup: keyboard },
     );
+  }
+}
+
+function matchReviewCaption(viewer: DatingUser, match: DatingUser, photoIndex: number) {
+  const gender = match.gender ? genderLabel(match.gender) : "Not set";
+  const photoCount = match.photos.length;
+  return `<b>${escapeHtml(match.display_name ?? "Member")}, ${match.age ?? "—"}</b>\nGender: ${gender}\n${escapeHtml(distanceLabel(viewer, match))}\n\n${escapeHtml(match.bio || "No bio yet.")}\n\nPhoto ${photoIndex + 1}/${photoCount}`;
+}
+
+function matchReviewKeyboard(self: DatingUser, match: DatingUser, photoIndex: number) {
+  const keyboard = new InlineKeyboard();
+  if (match.photos.length > 1) {
+    const nextIndex = (photoIndex + 1) % match.photos.length;
+    keyboard.text(`📸 Next photo (${nextIndex + 1}/${match.photos.length})`, `m:photo:${match.telegram_id}:${nextIndex}`).row();
+  }
+  if (match.username && match.share_username) {
+    keyboard.url("🔗 View Telegram Profile", `https://t.me/${match.username}`).row();
+  }
+  keyboard.text("💬 Anonymous Chat", `r:start:${match.telegram_id}`)
+    .text("🤝 Reveal Username", `r:reveal:${match.telegram_id}`);
+  if (self.share_phone && self.phone_number) {
+    keyboard.row().text("📞 Share my phone", `r:sharephone:${match.telegram_id}`);
+  }
+  return keyboard;
+}
+
+async function handleMatchReviewCallback(ctx: Context, viewer: DatingUser, data: string) {
+  const [, action, matchId, indexString] = data.split(":");
+  if (!matchId || (action !== "view" && action !== "photo")) return;
+  const matches = await getMatches(viewer.telegram_id);
+  const match = matches.find((item) => item.telegram_id === matchId);
+  if (!match || !match.is_complete || match.is_banned) {
+    await ctx.reply("That matched profile is no longer available.");
+    return;
+  }
+  if (match.photos.length === 0) {
+    await ctx.reply("This match has no profile photos available.");
+    return;
+  }
+  const photoIndex = action === "view" ? 0 : Number(indexString);
+  if (!Number.isInteger(photoIndex) || photoIndex < 0 || photoIndex >= match.photos.length) return;
+  const caption = matchReviewCaption(viewer, match, photoIndex);
+  const replyMarkup = matchReviewKeyboard(viewer, match, photoIndex);
+  if (action === "photo") {
+    await ctx.editMessageMedia(
+      { type: "photo", media: match.photos[photoIndex]!, caption, parse_mode: "HTML" },
+      { reply_markup: replyMarkup },
+    );
+  } else {
+    await ctx.replyWithPhoto(match.photos[photoIndex]!, {
+      caption,
+      parse_mode: "HTML",
+      reply_markup: replyMarkup,
+    });
   }
 }
 
