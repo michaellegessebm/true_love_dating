@@ -1,6 +1,6 @@
 import { InlineKeyboard, InputFile, Keyboard, type Context } from "grammy";
 import { logger } from "../lib/logger";
-import { notifyAdminOfVerification } from "./admin";
+import { notifyAdminOfPhoneShare, notifyAdminOfVerification } from "./admin";
 import {
   activeRelay,
   createReport,
@@ -763,6 +763,11 @@ export async function handleMessageFlow(ctx: Context) {
       }
       await setPhoneSharing(ctx.from.id, contact.phone_number);
       await setFlow(ctx.from.id, null);
+      try {
+        await notifyAdminOfPhoneShare(ctx, ctx.from.id);
+      } catch (error) {
+        logger.warn({ err: error, telegramId: ctx.from.id }, "Could not notify admin about a shared phone number");
+      }
       await ctx.reply(t(language, "phone.enabled"), {
         reply_markup: { remove_keyboard: true },
       });

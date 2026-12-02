@@ -79,21 +79,55 @@ async function sendAdminUserDetails(ctx: Context, userId: string, language: Lang
     .text(t(language, user.is_banned ? "admin.unbanUser" : "admin.banUser"), `admin:user:${userId}:ban`).row()
     .text(t(language, "admin.manageUsers"), "admin:users:0")
     .text(t(language, "admin.findUser"), "admin:user_search");
-  await ctx.reply(
-    t(language, "admin.userCard", {
-      name: escapeHtml(user.display_name ?? t(language, "admin.profileIncomplete")),
-      userId: user.telegram_id,
-      age: user.age ?? t(language, "status.notSet"),
-      gender: user.gender ? t(language, `gender.${user.gender}`) : t(language, "status.notSet"),
-      city: escapeHtml(user.city ?? t(language, "status.notSet")),
-      profile: t(language, user.is_complete ? "admin.profileComplete" : "admin.profileIncomplete"),
-      verification: t(language, `verification.status.${user.verification_status}`),
-      discovery: t(language, user.is_paused ? "admin.discoveryPaused" : "admin.discoveryActive"),
-      account: t(language, user.is_banned ? "admin.accountBanned" : "admin.discoveryActive"),
-      reports: t(language, user.is_banned ? "admin.accountBanned" : "admin.reviewReportsHint"),
-    }),
-    { parse_mode: "HTML", reply_markup: keyboard },
-  );
+  const card = t(language, "admin.userCard", {
+    name: escapeHtml(user.display_name ?? t(language, "admin.profileIncomplete")),
+    userId: user.telegram_id,
+    age: user.age ?? t(language, "status.notSet"),
+    gender: user.gender ? t(language, `gender.${user.gender}`) : t(language, "status.notSet"),
+    city: escapeHtml(user.city ?? t(language, "status.notSet")),
+    profile: t(language, user.is_complete ? "admin.profileComplete" : "admin.profileIncomplete"),
+    verification: t(language, `verification.status.${user.verification_status}`),
+    discovery: t(language, user.is_paused ? "admin.discoveryPaused" : "admin.discoveryActive"),
+    account: t(language, user.is_banned ? "admin.accountBanned" : "admin.discoveryActive"),
+    reports: t(language, user.is_banned ? "admin.accountBanned" : "admin.reviewReportsHint"),
+    phone: escapeHtml(user.share_phone && user.phone_number ? user.phone_number : t(language, "admin.phoneNotShared")),
+  });
+  if (user.photos[0]) {
+    try {
+      await ctx.replyWithPhoto(user.photos[0], {
+        caption: card,
+        parse_mode: "HTML",
+        reply_markup: keyboard,
+      });
+      return;
+    } catch (error) {
+      logger.warn({ err: error, telegramId: user.telegram_id }, "Could not display user's profile photo to admin");
+    }
+  }
+  await ctx.reply(card, { parse_mode: "HTML", reply_markup: keyboard });
+}
+
+export async function notifyAdminOfPhoneShare(ctx: Context, userId: string | number) {
+  const adminId = process.env.ADMIN_CHAT_ID;
+  if (!adminId || !/^\d{1,20}$/.test(adminId)) return;
+  const user = await getUser(userId);
+  if (!user?.share_phone || !user.phone_number) return;
+  const admin = await getUser(adminId);
+  const language = admin?.language ?? "en";
+  const caption = t(language, "admin.phoneSharedNotice", {
+    name: escapeHtml(user.display_name ?? t(language, "admin.profileIncomplete")),
+    userId: user.telegram_id,
+    phone: escapeHtml(user.phone_number),
+  });
+  if (user.photos[0]) {
+    try {
+      await ctx.api.sendPhoto(adminId, user.photos[0], { caption, parse_mode: "HTML" });
+      return;
+    } catch (error) {
+      logger.warn({ err: error, telegramId: user.telegram_id }, "Could not include profile photo in phone-share notification");
+    }
+  }
+  await ctx.api.sendMessage(adminId, caption, { parse_mode: "HTML" });
 }
 
 async function sendAdminUserList(ctx: Context, language: Language, page: number) {

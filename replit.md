@@ -32,7 +32,7 @@ A Telegram-only dating bot for adult users, with PostgreSQL-backed profiles, dis
 
 - All user interactions are native Telegram chat messages and keyboards; no WebApp or Mini App.
 - PostgreSQL persists profiles, workflow state, likes, matches, reports, relays, and Stars purchases.
-- Phone numbers are stored only after users share their own contact and opt in; users choose phone sharing per match.
+- Phone numbers are stored only after users share their own contact and opt in; the configured admin can view shared numbers, while matches receive a number only when the user chooses to share it with them.
 - Discovery applies reciprocal gender, age, and location preferences.
 - User-facing bot messages and menus support English and Amharic; `/language` changes the saved choice.
 - New starters choose a language on the welcome image at `artifacts/api-server/assets/welcome.png`.
