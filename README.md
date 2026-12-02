@@ -34,7 +34,7 @@ Add these environment variables in Render:
 | `DATABASE_URL` | Yes | PostgreSQL connection string |
 | `WEBHOOK_URL` | Yes | `https://<your-render-service>.onrender.com/telegram/webhook` |
 | `WEBHOOK_SECRET` | Yes | Random 32–256 character value using letters, numbers, `_` or `-` |
-| `ADMIN_CHAT_ID` | Recommended | Telegram user or group ID for report alerts |
+| `ADMIN_CHAT_ID` | Recommended | Admin’s Telegram user ID; also receives report alerts |
 | `VIP_PRICE_STARS` | No | Telegram Stars for 30 days of VIP; defaults to `200` |
 | `PORT` | No | Render supplies this automatically |
 
@@ -55,7 +55,9 @@ You can run this from a trusted local environment or a one-off Render shell. Kee
 4. Deploy the Render service with `WEBHOOK_URL` and `WEBHOOK_SECRET`. The bot registers its webhook and commands at startup.
 5. Open your bot and send `/start`.
 
-The bot asks users to confirm they are 18+, then collects name, age, gender, dating preference, city or Telegram location, bio, and 1–3 photos. Usernames are not shared unless the profile owner opts in or uses the reveal action.
+The bot asks users to confirm they are 18+, then collects name, age, gender, dating preference, city or Telegram location, bio, and 1–3 photos. Women default to seeing men and men default to seeing women; each user can change that preference. Discovery filters by an editable age range and a location radius (50 km by default, or same city when precise location is unavailable).
+
+Phone sharing is off by default. A user must share their own Telegram contact in Profile settings, then explicitly tap **Share my phone** for each match. The number is removed from storage when the user turns sharing off.
 
 ## Bot commands and features
 
@@ -67,9 +69,15 @@ The bot asks users to confirm they are 18+, then collects name, age, gender, dat
 - `/paysupport` — payment support instructions
 - `/endchat` — end an active relay
 - `/cancel` — cancel the current profile edit/onboarding step
+- `/admin` — view admin status and controls
+- `/adminreports` — review reports
+- `/adminuser <Telegram ID>` — inspect, pause, or ban an account
+- `/adminbroadcast` — preview and confirm a text announcement
+
+The configured admin can pause discovery globally and send broadcasts only after confirming a preview. `ADMIN_CHAT_ID` is configured in this Replit project; set the same administrator’s Telegram user ID in Render.
 
 Reports hide the profile from the reporter immediately and are saved in PostgreSQL. If `ADMIN_CHAT_ID` is set, the bot sends it a moderation alert. Free users have 30 likes per rolling 24 hours; VIP users have unlimited likes and can see incoming likes. Anonymous relay messages are rate-limited to 60 per hour per user.
 
 ## Database
 
-`schema.sql` is the source-of-truth schema. The initial migration creates the tables with `CREATE ... IF NOT EXISTS`; that does not alter existing tables, so future schema changes need explicit migrations. Profiles, preferences, photo file IDs, likes, matches, reports, relay sessions, rate-limit events, and VIP payments are stored in PostgreSQL.
+`schema.sql` is the source-of-truth schema. `pnpm --filter @workspace/api-server run db:migrate` creates the required tables and adds missing fields idempotently. Profiles, phone opt-ins, age/location preferences, likes, matches, reports, relay sessions, rate-limit events, admin settings, and VIP payments are stored in PostgreSQL.

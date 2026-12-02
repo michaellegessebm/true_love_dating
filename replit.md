@@ -9,7 +9,7 @@ A Telegram-only dating bot for adult users, with PostgreSQL-backed profiles, dis
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - Required env: `BOT_TOKEN`, `DATABASE_URL`
-- Production webhook env: `WEBHOOK_URL`, `WEBHOOK_SECRET`; optional moderation env: `ADMIN_CHAT_ID`
+- Production webhook env: `WEBHOOK_URL`, `WEBHOOK_SECRET`; admin access is controlled by `ADMIN_CHAT_ID`
 
 ## Stack
 
@@ -32,6 +32,8 @@ A Telegram-only dating bot for adult users, with PostgreSQL-backed profiles, dis
 
 - All user interactions are native Telegram chat messages and keyboards; no WebApp or Mini App.
 - PostgreSQL persists profiles, workflow state, likes, matches, reports, relays, and Stars purchases.
+- Phone numbers are stored only after users share their own contact and opt in; users choose phone sharing per match.
+- Discovery applies reciprocal gender, age, and location preferences.
 - Telegram photo `file_id` values are stored instead of copying user photos to object storage.
 - Webhook mode requires a shared secret; long polling is only for local development.
 

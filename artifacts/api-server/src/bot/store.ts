@@ -1,7 +1,12 @@
 import { pool } from "@workspace/db";
 
 export type Gender = "woman" | "man" | "nonbinary";
-export type FlowState = { step: string; photos?: string[] };
+export type FlowState = {
+  step: string;
+  photos?: string[];
+  minAge?: number;
+  text?: string;
+};
 
 export interface DatingUser {
   telegram_id: string;
@@ -19,6 +24,12 @@ export interface DatingUser {
   is_complete: boolean;
   is_paused: boolean;
   share_username: boolean;
+  phone_number: string | null;
+  share_phone: boolean;
+  preferred_min_age: number;
+  preferred_max_age: number;
+  max_distance_km: number;
+  is_banned: boolean;
   vip_expires_at: Date | null;
   flow_state: FlowState | null;
 }
@@ -103,6 +114,38 @@ export async function setShareUsername(id: number | string, share: boolean) {
   );
 }
 
+export async function setPhoneSharing(id: number | string, phoneNumber: string | null) {
+  await pool.query(
+    `UPDATE dating_users
+     SET phone_number = $2::text, share_phone = ($2::text IS NOT NULL), updated_at = NOW()
+     WHERE telegram_id = $1`,
+    [id, phoneNumber],
+  );
+}
+
+export async function setAgeRange(
+  id: number | string,
+  minAge: number,
+  maxAge: number,
+) {
+  await pool.query(
+    `UPDATE dating_users
+     SET preferred_min_age = $2, preferred_max_age = $3, updated_at = NOW()
+     WHERE telegram_id = $1`,
+    [id, minAge, maxAge],
+  );
+}
+
+export async function setLocationRadius(
+  id: number | string,
+  radiusKm: number,
+) {
+  await pool.query(
+    "UPDATE dating_users SET max_distance_km = $2, updated_at = NOW() WHERE telegram_id = $1",
+    [id, radiusKm],
+  );
+}
+
 export async function findNextCandidate(viewer: DatingUser) {
   if (!viewer.gender || viewer.interested_in.length === 0) return null;
   const result = await pool.query<DatingUser>(
@@ -111,9 +154,24 @@ export async function findNextCandidate(viewer: DatingUser) {
      WHERE candidate.telegram_id <> $1
        AND candidate.is_complete = TRUE
        AND candidate.is_paused = FALSE
-       AND candidate.age >= 18
+       AND candidate.is_banned = FALSE
+       AND candidate.age BETWEEN $4 AND $5
+       AND $6 BETWEEN candidate.preferred_min_age AND candidate.preferred_max_age
        AND candidate.gender = ANY($2::text[])
        AND $3 = ANY(candidate.interested_in)
+       AND (
+         (
+           $7::double precision IS NOT NULL AND $8::double precision IS NOT NULL
+           AND candidate.latitude IS NOT NULL AND candidate.longitude IS NOT NULL
+           AND dating_distance_km($7, $8, candidate.latitude, candidate.longitude) <= $9
+           AND dating_distance_km($7, $8, candidate.latitude, candidate.longitude) <= candidate.max_distance_km
+         )
+         OR (
+           ($7::double precision IS NULL OR $8::double precision IS NULL
+             OR candidate.latitude IS NULL OR candidate.longitude IS NULL)
+           AND LOWER(TRIM(COALESCE(candidate.city, ''))) = LOWER(TRIM(COALESCE($10, '')))
+         )
+       )
        AND NOT EXISTS (
          SELECT 1 FROM profile_views v
          WHERE v.viewer_id = $1 AND v.candidate_id = candidate.telegram_id
@@ -124,7 +182,18 @@ export async function findNextCandidate(viewer: DatingUser) {
        )
      ORDER BY candidate.updated_at DESC
      LIMIT 1`,
-    [viewer.telegram_id, viewer.interested_in, viewer.gender],
+    [
+      viewer.telegram_id,
+      viewer.interested_in,
+      viewer.gender,
+      viewer.preferred_min_age,
+      viewer.preferred_max_age,
+      viewer.age,
+      viewer.latitude,
+      viewer.longitude,
+      viewer.max_distance_km,
+      viewer.city,
+    ],
   );
   return result.rows[0] ?? null;
 }
@@ -333,4 +402,157 @@ export async function extendVip(
 
 export function isVip(user: DatingUser) {
   return Boolean(user.vip_expires_at && user.vip_expires_at > new Date());
+}
+
+export async function getAdminSummary() {
+  const result = await pool.query<{
+    users: string;
+    active_profiles: string;
+    banned_users: string;
+    pending_reports: string;
+  }>(
+    `SELECT
+       (SELECT COUNT(*) FROM dating_users)::text AS users,
+       (SELECT COUNT(*) FROM dating_users WHERE is_complete AND NOT is_paused AND NOT is_banned)::text AS active_profiles,
+       (SELECT COUNT(*) FROM dating_users WHERE is_banned)::text AS banned_users,
+       (SELECT COUNT(*) FROM reports WHERE reviewed_at IS NULL)::text AS pending_reports`,
+  );
+  return result.rows[0]!;
+}
+
+export async function getPendingReports() {
+  const result = await pool.query<{
+    id: string;
+    reporter_id: string;
+    reported_user_id: string;
+    reason: string;
+    created_at: Date;
+    display_name: string | null;
+    age: number | null;
+    is_banned: boolean;
+  }>(
+    `SELECT r.id::text, r.reporter_id::text, r.reported_user_id::text,
+            r.reason, r.created_at, u.display_name, u.age, u.is_banned
+     FROM reports r
+     JOIN dating_users u ON u.telegram_id = r.reported_user_id
+     WHERE r.reviewed_at IS NULL
+     ORDER BY r.created_at ASC
+     LIMIT 20`,
+  );
+  return result.rows;
+}
+
+export async function reviewReport(reportId: string, adminId: number) {
+  const result = await pool.query<{ reported_user_id: string }>(
+    `UPDATE reports SET reviewed_at = NOW(), reviewed_by = $2
+     WHERE id = $1 AND reviewed_at IS NULL
+     RETURNING reported_user_id::text`,
+    [reportId, adminId],
+  );
+  return result.rows[0]?.reported_user_id ?? null;
+}
+
+export async function setBanned(
+  userId: string,
+  adminId: number,
+  banned: boolean,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE dating_users SET is_banned = $2,
+         is_paused = CASE WHEN $2 THEN TRUE ELSE is_paused END,
+         banned_at = CASE WHEN $2 THEN NOW() ELSE NULL END,
+         banned_by = CASE WHEN $2 THEN $3 ELSE NULL END,
+         updated_at = NOW()
+       WHERE telegram_id = $1`,
+      [userId, banned, adminId],
+    );
+    if (banned) {
+      await client.query(
+        `UPDATE relay_sessions SET active = FALSE, ended_at = NOW()
+         WHERE active = TRUE AND (user_a = $1 OR user_b = $1)`,
+        [userId],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function setAdminPaused(userId: string, paused: boolean) {
+  await pool.query(
+    "UPDATE dating_users SET is_paused = $2, updated_at = NOW() WHERE telegram_id = $1",
+    [userId, paused],
+  );
+}
+
+export async function isUserBanned(id: number | string) {
+  const result = await pool.query<{ is_banned: boolean }>(
+    "SELECT is_banned FROM dating_users WHERE telegram_id = $1",
+    [id],
+  );
+  return Boolean(result.rows[0]?.is_banned);
+}
+
+export async function banReportedUser(reportId: string, adminId: number) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const report = await client.query<{ reported_user_id: string }>(
+      `UPDATE reports SET reviewed_at = NOW(), reviewed_by = $2
+       WHERE id = $1 AND reviewed_at IS NULL
+       RETURNING reported_user_id::text`,
+      [reportId, adminId],
+    );
+    const userId = report.rows[0]?.reported_user_id;
+    if (!userId) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+    await client.query(
+      `UPDATE dating_users SET is_banned = TRUE, is_paused = TRUE,
+         banned_at = NOW(), banned_by = $2, updated_at = NOW()
+       WHERE telegram_id = $1`,
+      [userId, adminId],
+    );
+    await client.query("COMMIT");
+    return userId;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function getBotSetting(key: string) {
+  const result = await pool.query<{ value: string }>(
+    "SELECT value FROM bot_settings WHERE key = $1",
+    [key],
+  );
+  return result.rows[0]?.value ?? null;
+}
+
+export async function setBotSetting(key: string, value: string) {
+  await pool.query(
+    `INSERT INTO bot_settings (key, value, updated_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [key, value],
+  );
+}
+
+export async function getBroadcastRecipients() {
+  const result = await pool.query<{ telegram_id: string }>(
+    `SELECT telegram_id::text FROM dating_users
+     WHERE adult_confirmed = TRUE AND is_banned = FALSE
+     ORDER BY telegram_id`,
+  );
+  return result.rows.map((row) => row.telegram_id);
 }

@@ -7,6 +7,7 @@ import {
   ensureUser,
   findNextCandidate,
   getIncomingLikes,
+  getBotSetting,
   getMatches,
   getUser,
   hideProfile,
@@ -17,8 +18,11 @@ import {
   relayMessageCountLastHour,
   saveLike,
   setFlow,
+  setAgeRange,
+  setLocationRadius,
   setPaused,
   setPhotos,
+  setPhoneSharing,
   setPreference,
   setShareUsername,
   startRelay,
@@ -50,10 +54,22 @@ function genderLabel(gender: Gender) {
   return gender === "woman" ? "Woman" : gender === "man" ? "Man" : "Non-binary";
 }
 
-function preferenceKeyboard(prefix: "o:pref" | "p:pref") {
-  return new InlineKeyboard()
+function preferenceKeyboard(prefix: "o:pref" | "p:pref", defaultLabel?: string) {
+  const keyboard = new InlineKeyboard()
     .text("Women", `${prefix}:woman`).text("Men", `${prefix}:man`).row()
     .text("Non-binary", `${prefix}:nonbinary`).text("Everyone", `${prefix}:any`);
+  if (defaultLabel) keyboard.row().text(`Use default: ${defaultLabel}`, `${prefix}:default`);
+  return keyboard;
+}
+
+function defaultPreferences(gender: Gender | null): Gender[] {
+  if (gender === "woman") return ["man"];
+  if (gender === "man") return ["woman"];
+  return GENDERS;
+}
+
+function defaultPreferenceLabel(gender: Gender | null) {
+  return gender === "woman" ? "Men" : gender === "man" ? "Women" : "Everyone";
 }
 
 export async function beginStart(ctx: Context) {
@@ -120,7 +136,11 @@ async function promptCurrentOnboarding(ctx: Context, state: FlowState) {
         .text("Non-binary", "o:gender:nonbinary"),
     });
   } else if (state.step === "o:preference") {
-    await ctx.reply(prompts[state.step]!, { reply_markup: preferenceKeyboard("o:pref") });
+    const user = ctx.from ? await getUser(ctx.from.id) : null;
+    await ctx.reply(
+      `${prompts[state.step]!} Default is ${defaultPreferenceLabel(user?.gender ?? null)}.`,
+      { reply_markup: preferenceKeyboard("o:pref", defaultPreferenceLabel(user?.gender ?? null)) },
+    );
   } else if (state.step === "o:city") {
     await ctx.reply(prompts[state.step]!, {
       reply_markup: new Keyboard()
@@ -152,19 +172,25 @@ function profileKeyboard(user: DatingUser) {
     .text("Name", "p:edit:name").text("Age", "p:edit:age").row()
     .text("Gender", "p:edit:gender").text("Preference", "p:edit:preference").row()
     .text("City / location", "p:edit:city").text("Bio", "p:edit:bio").row()
-    .text("Replace photos", "p:edit:photos").row()
+    .text("Replace photos", "p:edit:photos").text("Age range", "p:edit:age_range").row()
+    .text(`Location radius: ${user.max_distance_km} km`, "p:edit:radius").row()
     .text(`Share Telegram username: ${handle}`, "p:share").row()
+    .text(`Share phone: ${user.share_phone ? "On" : "Off"}`, "p:phone").row()
     .text(user.is_paused ? "Resume discovery" : "Pause discovery", "p:pause");
 }
 
 async function sendProfileMenu(ctx: Context, user: DatingUser) {
   const interest = user.interested_in.map(genderLabel).join(", ") || "Not set";
+  const radius = `${user.max_distance_km} km`;
   const caption = [
     `<b>${escapeHtml(user.display_name ?? "Your profile")}</b>, ${user.age ?? "—"}`,
     `Gender: ${user.gender ? genderLabel(user.gender) : "Not set"}`,
     `Interested in: ${escapeHtml(interest)}`,
+    `Age filter: ${user.preferred_min_age}–${user.preferred_max_age}`,
+    `Location radius: ${radius}`,
     `City: ${escapeHtml(user.city ?? "Not set")}`,
     `Bio: ${escapeHtml(user.bio || "Not set")}`,
+    `Phone sharing: ${user.share_phone ? "On for matches" : "Off"}`,
     `Discovery: ${user.is_paused ? "Paused" : "Active"}`,
   ].join("\n");
   await ctx.reply(caption, {
@@ -206,14 +232,20 @@ export async function handleCallback(ctx: Context) {
     const gender = data.split(":")[2] as Gender;
     if (!GENDERS.includes(gender)) return;
     await updateProfileField(userId, "gender", gender);
+    await setPreference(userId, defaultPreferences(gender));
     await setFlow(userId, { step: "o:preference" });
-    await ctx.reply("Who would you like to meet?", { reply_markup: preferenceKeyboard("o:pref") });
+    await ctx.reply(
+      `Who would you like to meet? Default is ${defaultPreferenceLabel(gender)}.`,
+      { reply_markup: preferenceKeyboard("o:pref", defaultPreferenceLabel(gender)) },
+    );
     return;
   }
   if (data.startsWith("o:pref:")) {
     if (user.flow_state?.step !== "o:preference") return;
     const selection = data.split(":")[2];
-    const prefs = selection === "any" ? GENDERS : [selection as Gender];
+    const prefs = selection === "default"
+      ? defaultPreferences(user.gender)
+      : selection === "any" ? GENDERS : [selection as Gender];
     if (prefs.some((value) => !GENDERS.includes(value))) return;
     await setPreference(userId, prefs);
     await setFlow(userId, { step: "o:city" });
@@ -250,7 +282,22 @@ export async function handleCallback(ctx: Context) {
       return;
     }
     if (field === "preference") {
-      await ctx.reply("Choose who you’d like to meet.", { reply_markup: preferenceKeyboard("p:pref") });
+      await ctx.reply("Choose who you’d like to meet.", {
+        reply_markup: preferenceKeyboard("p:pref", defaultPreferenceLabel(user.gender)),
+      });
+      return;
+    }
+    if (field === "age_range") {
+      await setFlow(userId, { step: "p:age_min" });
+      await ctx.reply("Send the minimum age you want to see (18–120).");
+      return;
+    }
+    if (field === "radius") {
+      await ctx.reply("Choose how far away profiles can be.", {
+        reply_markup: new InlineKeyboard()
+          .text("25 km", "p:radius:25").text("50 km", "p:radius:50").row()
+          .text("100 km", "p:radius:100").text("250 km", "p:radius:250"),
+      });
       return;
     }
     const prompts: Record<string, string> = {
@@ -284,11 +331,43 @@ export async function handleCallback(ctx: Context) {
   }
   if (data.startsWith("p:pref:")) {
     const selection = data.split(":")[2];
-    const prefs = selection === "any" ? GENDERS : [selection as Gender];
+    const prefs = selection === "default"
+      ? defaultPreferences(user.gender)
+      : selection === "any" ? GENDERS : [selection as Gender];
     if (prefs.some((value) => !GENDERS.includes(value))) return;
     await setPreference(userId, prefs);
     const updated = await getUser(userId);
     if (updated) await sendProfileMenu(ctx, updated);
+    return;
+  }
+  if (data.startsWith("p:radius:")) {
+    const value = data.split(":")[2];
+    const radius = Number(value);
+    if (!Number.isInteger(radius) || ![25, 50, 100, 250].includes(radius)) return;
+    await setLocationRadius(userId, radius);
+    const updated = await getUser(userId);
+    if (updated) await sendProfileMenu(ctx, updated);
+    return;
+  }
+  if (data === "p:phone") {
+    if (user.share_phone) {
+      await setPhoneSharing(userId, null);
+      await setFlow(userId, null);
+      const updated = await getUser(userId);
+      if (updated) await sendProfileMenu(ctx, updated);
+    } else {
+      await setFlow(userId, { step: "p:phone" });
+      await ctx.reply(
+        "Phone sharing is optional. Share your own contact here to enable per-match phone sharing.",
+        {
+          reply_markup: new Keyboard()
+            .requestContact("Share my phone")
+            .text("Cancel")
+            .resized()
+            .oneTime(),
+        },
+      );
+    }
     return;
   }
   if (data === "p:pause") {
@@ -369,6 +448,51 @@ export async function handleMessageFlow(ctx: Context) {
         const updated = await getUser(ctx.from.id);
         if (updated) await sendProfileMenu(ctx, updated);
       }
+      return true;
+    }
+    case "p:age_min": {
+      const minAge = Number(text);
+      if (!Number.isInteger(minAge) || minAge < 18 || minAge > 120) {
+        await ctx.reply("Enter a whole-number minimum age from 18 to 120.");
+        return true;
+      }
+      await setFlow(ctx.from.id, { step: "p:age_max", minAge });
+      await ctx.reply(`Send the maximum age (${minAge}–120).`);
+      return true;
+    }
+    case "p:age_max": {
+      const maxAge = Number(text);
+      const minAge = state.minAge ?? 18;
+      if (!Number.isInteger(maxAge) || maxAge < minAge || maxAge > 120) {
+        await ctx.reply(`Enter a whole-number maximum age from ${minAge} to 120.`);
+        return true;
+      }
+      await setAgeRange(ctx.from.id, minAge, maxAge);
+      await setFlow(ctx.from.id, null);
+      const updated = await getUser(ctx.from.id);
+      if (updated) await sendProfileMenu(ctx, updated);
+      return true;
+    }
+    case "p:phone": {
+      if (text.toLowerCase() === "cancel") {
+        await setFlow(ctx.from.id, null);
+        await ctx.reply("Phone sharing was not changed.", { reply_markup: { remove_keyboard: true } });
+        const updated = await getUser(ctx.from.id);
+        if (updated) await sendProfileMenu(ctx, updated);
+        return true;
+      }
+      const contact = "contact" in ctx.message ? ctx.message.contact : undefined;
+      if (!contact?.phone_number || contact.user_id !== ctx.from.id) {
+        await ctx.reply("Use Share my phone to send your own Telegram contact, or choose Cancel.");
+        return true;
+      }
+      await setPhoneSharing(ctx.from.id, contact.phone_number);
+      await setFlow(ctx.from.id, null);
+      await ctx.reply("Phone sharing is enabled. You choose when to share it with each match.", {
+        reply_markup: { remove_keyboard: true },
+      });
+      const updated = await getUser(ctx.from.id);
+      if (updated) await sendProfileMenu(ctx, updated);
       return true;
     }
     case "o:city":
@@ -484,6 +608,10 @@ export async function showNextCandidate(ctx: Context) {
     await ctx.reply("Discovery is paused. Resume it in /profile to browse.");
     return;
   }
+  if (await getBotSetting("discovery_paused") === "true") {
+    await ctx.reply("Discovery is temporarily paused by the administrator. Try again later.");
+    return;
+  }
   const candidate = await findNextCandidate(viewer);
   if (!candidate || candidate.photos.length === 0) {
     await ctx.reply("No new profiles are available right now. Try again later.");
@@ -510,21 +638,24 @@ async function notifyMatch(ctx: Context, firstId: number | string, secondId: str
   const first = await getUser(firstId);
   const second = await getUser(secondId);
   if (!first || !second) return;
-  const sendFor = async (recipientId: string, other: DatingUser) => {
+  const sendFor = async (self: DatingUser, other: DatingUser) => {
     const keyboard = new InlineKeyboard();
     if (other.username && other.share_username) {
       keyboard.url("🔗 View Telegram Profile", `https://t.me/${other.username}`).row();
     }
     keyboard.text("💬 Anonymous Chat", `r:start:${other.telegram_id}`);
+    if (self.share_phone && self.phone_number) {
+      keyboard.row().text("📞 Share my phone", `r:sharephone:${other.telegram_id}`);
+    }
     await ctx.api.sendMessage(
-      recipientId,
-      `You and <b>${escapeHtml(other.display_name ?? "a member")}</b> liked each other. You can chat anonymously or share your Telegram username in Profile settings.`,
+      self.telegram_id,
+      `You and <b>${escapeHtml(other.display_name ?? "a member")}</b> liked each other. You can chat anonymously or choose to share contact details.`,
       { parse_mode: "HTML", reply_markup: keyboard },
     );
   };
   await Promise.all([
-    sendFor(first.telegram_id, second),
-    sendFor(second.telegram_id, first),
+    sendFor(first, second),
+    sendFor(second, first),
   ]);
 }
 
@@ -597,6 +728,7 @@ async function handleDiscoveryCallback(ctx: Context, viewer: DatingUser, data: s
 
 export async function showMatches(ctx: Context) {
   if (!ctx.from) return;
+  const self = await getUser(ctx.from.id);
   const matches = await getMatches(ctx.from.id);
   if (matches.length === 0) {
     await ctx.reply("No matches yet. Use Find Matches to meet people.");
@@ -613,6 +745,9 @@ export async function showMatches(ctx: Context) {
     }
     keyboard.text("💬 Anonymous Chat", `r:start:${match.telegram_id}`)
       .text("🤝 Reveal Username", `r:reveal:${match.telegram_id}`);
+    if (self?.share_phone && self.phone_number) {
+      keyboard.row().text("📞 Share my phone", `r:sharephone:${match.telegram_id}`);
+    }
     await ctx.reply(
       `<b>${escapeHtml(match.display_name ?? "Member")}, ${match.age}</b>${username}\n${escapeHtml(match.city ?? "")}`,
       { parse_mode: "HTML", reply_markup: keyboard },
@@ -625,6 +760,24 @@ async function handleRelayCallback(ctx: Context, user: DatingUser, data: string)
   if (!otherId) return;
   const other = await getUser(otherId);
   if (!other) return;
+  if (action === "sharephone") {
+    const matches = await getMatches(user.telegram_id);
+    if (!matches.some((match) => match.telegram_id === other.telegram_id)) {
+      await ctx.reply("Phone numbers can only be shared with a match.");
+      return;
+    }
+    if (!user.share_phone || !user.phone_number) {
+      await ctx.reply("Enable phone sharing in /profile and send your own contact first.");
+      return;
+    }
+    await ctx.api.sendContact(
+      otherId,
+      user.phone_number,
+      user.display_name ?? "Telegram member",
+    );
+    await ctx.reply("Your phone number was shared with this match.");
+    return;
+  }
   if (action === "start") {
     const result = await startRelay(user.telegram_id, otherId);
     if (result === "not_matched") {

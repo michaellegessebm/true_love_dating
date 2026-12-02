@@ -1,6 +1,14 @@
 import { Bot } from "grammy";
 import { logger } from "../lib/logger";
 import {
+  adminDashboard,
+  adminReports,
+  adminUserCommand,
+  beginAdminBroadcast,
+  handleAdminCallback,
+  handleAdminMessage,
+} from "./admin";
+import {
   beginProfile,
   beginStart,
   cancelFlow,
@@ -17,7 +25,7 @@ import {
   showMatches,
   showNextCandidate,
 } from "./flows";
-import { activeRelay, getUser } from "./store";
+import { activeRelay, getUser, isUserBanned } from "./store";
 
 const token = process.env.BOT_TOKEN;
 if (!token) {
@@ -25,6 +33,19 @@ if (!token) {
 }
 
 export const bot = new Bot(token);
+
+bot.use(async (ctx, next) => {
+  if (!ctx.from || String(ctx.from.id) === process.env.ADMIN_CHAT_ID) {
+    await next();
+    return;
+  }
+  if (await isUserBanned(ctx.from.id)) {
+    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "This account is restricted.", show_alert: true });
+    else if (ctx.message) await ctx.reply("This account is restricted.");
+    return;
+  }
+  await next();
+});
 
 bot.command("start", beginStart);
 bot.command("profile", beginProfile);
@@ -45,6 +66,10 @@ bot.command("help", async (ctx) => {
     { reply_markup: mainKeyboard() },
   );
 });
+bot.command("admin", adminDashboard);
+bot.command("adminreports", adminReports);
+bot.command("adminuser", adminUserCommand);
+bot.command("adminbroadcast", beginAdminBroadcast);
 
 bot.on("pre_checkout_query", async (ctx) => {
   const query = ctx.preCheckoutQuery;
@@ -59,11 +84,16 @@ bot.on("pre_checkout_query", async (ctx) => {
 bot.on("message:successful_payment", resolvePayment);
 
 bot.on("callback_query:data", async (ctx) => {
+  if (ctx.callbackQuery.data.startsWith("admin:")) {
+    await handleAdminCallback(ctx);
+    return;
+  }
   await handleCallback(ctx);
 });
 
 bot.on("message", async (ctx) => {
   if (!ctx.from) return;
+  if (await handleAdminMessage(ctx)) return;
   const user = await getUser(ctx.from.id);
   if (user?.flow_state && await handleMessageFlow(ctx)) return;
 
@@ -95,7 +125,7 @@ bot.catch((error) => {
 });
 
 export async function registerCommands() {
-  await bot.api.setMyCommands([
+  const commands = [
     { command: "start", description: "Create or open your profile" },
     { command: "profile", description: "Edit your profile" },
     { command: "browse", description: "Find profiles" },
@@ -104,7 +134,21 @@ export async function registerCommands() {
     { command: "paysupport", description: "Get payment support" },
     { command: "endchat", description: "End your anonymous chat" },
     { command: "cancel", description: "Cancel profile editing" },
-  ]);
+  ];
+  await bot.api.setMyCommands(commands);
+  const adminChatId = process.env.ADMIN_CHAT_ID;
+  if (adminChatId && /^\d{1,20}$/.test(adminChatId)) {
+    await bot.api.setMyCommands(
+      [
+        ...commands,
+        { command: "admin", description: "Open admin controls" },
+        { command: "adminreports", description: "Review pending reports" },
+        { command: "adminuser", description: "Inspect a user by Telegram ID" },
+        { command: "adminbroadcast", description: "Prepare a broadcast" },
+      ],
+      { scope: { type: "chat", chat_id: Number(adminChatId) } },
+    );
+  }
 }
 
 export async function stopBot() {
